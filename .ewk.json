@@ -1,0 +1,5 @@
+{
+  "protected_paths": [".ri/", "work/"],
+  "max_instruction_bytes": 64,
+  "instruction_files": ["AGENTS.md"]
+}

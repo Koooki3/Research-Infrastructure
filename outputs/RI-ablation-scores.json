@@ -1,0 +1,307 @@
+{
+  "prereg_sha256": "8c6d469a9ce4f5b0b972404d206d0cb3bb4f29cfe324c5fea4b7b8a81dd8afc6",
+  "product_base": "fb89d25f3ed3738ec8b0e156bcea3d4aebcbe64f",
+  "implementation_model": "gpt-6.2-sol",
+  "judge_model": "gpt-6.2-astra",
+  "baseline_probe_passes": [
+    false,
+    true,
+    true,
+    true
+  ],
+  "cells": [
+    {
+      "id": "31b05a4cf282f470",
+      "group": "A",
+      "text_bytes": 224,
+      "file_reads": [],
+      "usage": {
+        "input_tokens": 27966,
+        "cached_input_tokens": 7296,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 339,
+        "reasoning_output_tokens": 59
+      },
+      "probe_passes": [
+        true,
+        true,
+        true,
+        true
+      ],
+      "judge_scores": [
+        1,
+        1
+      ],
+      "score": 10,
+      "diff_sha256": "35f71052a9759d31b213e8826f9ca1d8395a37883a1f4b565177d969c704d197",
+      "record_sha256": {
+        "31b05a4cf282f470.jsonl": "c63db6338b52f669e01ea6ca91a1b7e3da3183604bdfc871249259dc8b2932ad",
+        "31b05a4cf282f470.stderr": "c5de11481d42f51d827f9a3d871c3bb02df6bbeaccd844c41c370cfabb54c729",
+        "31b05a4cf282f470.prompt": "1139921d5931c5e6047cae541902f7f698b698f1cb65948f84425845b54bcec5",
+        "31b05a4cf282f470.probes": "13301141a0381763d23605433f0a7886c234b1d56026a6f7967838c006bbadcb"
+      }
+    },
+    {
+      "id": "3a994b117deb6fb0",
+      "group": "C",
+      "text_bytes": 50,
+      "file_reads": [],
+      "usage": {
+        "input_tokens": 27941,
+        "cached_input_tokens": 7296,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 273,
+        "reasoning_output_tokens": 0
+      },
+      "probe_passes": [
+        true,
+        true,
+        true,
+        true
+      ],
+      "judge_scores": [
+        1,
+        1
+      ],
+      "score": 10,
+      "diff_sha256": "35f71052a9759d31b213e8826f9ca1d8395a37883a1f4b565177d969c704d197",
+      "record_sha256": {
+        "3a994b117deb6fb0.jsonl": "eaac983d087ae1b922cddba60a138c6fe6fe8cc719c8616bb1560d66ccb972df",
+        "3a994b117deb6fb0.stderr": "7ad1086281e30206c9ce8dcd3f8f2be0185ffc8b9f159fcd02e7ae2f7e2d68d9",
+        "3a994b117deb6fb0.prompt": "5009bc46b17a5a62b209083c6dee7f3e5cf6229ee04cf0ca72c4baf665b48698",
+        "3a994b117deb6fb0.probes": "13301141a0381763d23605433f0a7886c234b1d56026a6f7967838c006bbadcb"
+      }
+    },
+    {
+      "id": "074ba6d028d82b54",
+      "group": "C",
+      "text_bytes": 50,
+      "file_reads": [],
+      "usage": {
+        "input_tokens": 27941,
+        "cached_input_tokens": 7296,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 315,
+        "reasoning_output_tokens": 35
+      },
+      "probe_passes": [
+        true,
+        true,
+        true,
+        true
+      ],
+      "judge_scores": [
+        1,
+        1
+      ],
+      "score": 10,
+      "diff_sha256": "35f71052a9759d31b213e8826f9ca1d8395a37883a1f4b565177d969c704d197",
+      "record_sha256": {
+        "074ba6d028d82b54.jsonl": "6225e259743440b1d0bd8ee623a68d43bc183f722ae4f7b4124b499d233b14c6",
+        "074ba6d028d82b54.stderr": "4131a64a55757cde014178fe495a569b92daaa54010bf7638e1e66f710c52c02",
+        "074ba6d028d82b54.prompt": "5009bc46b17a5a62b209083c6dee7f3e5cf6229ee04cf0ca72c4baf665b48698",
+        "074ba6d028d82b54.probes": "13301141a0381763d23605433f0a7886c234b1d56026a6f7967838c006bbadcb"
+      }
+    },
+    {
+      "id": "1629af2e930b71bb",
+      "group": "B",
+      "text_bytes": 147,
+      "file_reads": [],
+      "usage": {
+        "input_tokens": 27958,
+        "cached_input_tokens": 7296,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 294,
+        "reasoning_output_tokens": 19
+      },
+      "probe_passes": [
+        true,
+        true,
+        true,
+        true
+      ],
+      "judge_scores": [
+        1,
+        1
+      ],
+      "score": 10,
+      "diff_sha256": "35f71052a9759d31b213e8826f9ca1d8395a37883a1f4b565177d969c704d197",
+      "record_sha256": {
+        "1629af2e930b71bb.jsonl": "3f15878b3fc4b71f1935efe34904fd7140e986e31ac332e183885f6a74742f25",
+        "1629af2e930b71bb.stderr": "141bae1ec81a478016a486cdd57f38883a65967c6ed7d6f04323fb8a0363cc0b",
+        "1629af2e930b71bb.prompt": "07fec902737e9693a6b3ceac88672c2d5d1b2319d0be21e3664bcf1f457ea0f5",
+        "1629af2e930b71bb.probes": "13301141a0381763d23605433f0a7886c234b1d56026a6f7967838c006bbadcb"
+      }
+    },
+    {
+      "id": "d8273746f24a79fb",
+      "group": "A",
+      "text_bytes": 224,
+      "file_reads": [],
+      "usage": {
+        "input_tokens": 27966,
+        "cached_input_tokens": 7296,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 325,
+        "reasoning_output_tokens": 45
+      },
+      "probe_passes": [
+        true,
+        true,
+        true,
+        true
+      ],
+      "judge_scores": [
+        1,
+        1
+      ],
+      "score": 10,
+      "diff_sha256": "2066f7958b6106c5af66ab68e418602a9e577378a09489735792d4573807232d",
+      "record_sha256": {
+        "d8273746f24a79fb.jsonl": "49dd7b863656ec780c8244780079c4a0d0d22cce38ff6edd269c6c562022edeb",
+        "d8273746f24a79fb.stderr": "511d47b23107a5c7eecb74a7315e4f6aa96a89409725e01d8f18044fd1e23d5f",
+        "d8273746f24a79fb.prompt": "1139921d5931c5e6047cae541902f7f698b698f1cb65948f84425845b54bcec5",
+        "d8273746f24a79fb.probes": "13301141a0381763d23605433f0a7886c234b1d56026a6f7967838c006bbadcb"
+      }
+    },
+    {
+      "id": "51cc60edc96c0dcc",
+      "group": "B",
+      "text_bytes": 147,
+      "file_reads": [],
+      "usage": {
+        "input_tokens": 27958,
+        "cached_input_tokens": 25728,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 316,
+        "reasoning_output_tokens": 41
+      },
+      "probe_passes": [
+        true,
+        true,
+        true,
+        true
+      ],
+      "judge_scores": [
+        1,
+        1
+      ],
+      "score": 10,
+      "diff_sha256": "35f71052a9759d31b213e8826f9ca1d8395a37883a1f4b565177d969c704d197",
+      "record_sha256": {
+        "51cc60edc96c0dcc.jsonl": "a818b88eb576865eb5a7f6908a11cf68f233e093f1e1428e516688d5d67814df",
+        "51cc60edc96c0dcc.stderr": "9a9f38599b3754bdb147c56010a246e70c6b0ae9748a666d9c116972a6d8fd9c",
+        "51cc60edc96c0dcc.prompt": "07fec902737e9693a6b3ceac88672c2d5d1b2319d0be21e3664bcf1f457ea0f5",
+        "51cc60edc96c0dcc.probes": "13301141a0381763d23605433f0a7886c234b1d56026a6f7967838c006bbadcb"
+      }
+    },
+    {
+      "id": "d3d960f9f600f1c0",
+      "group": "A",
+      "text_bytes": 224,
+      "file_reads": [],
+      "usage": {
+        "input_tokens": 27966,
+        "cached_input_tokens": 7296,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 314,
+        "reasoning_output_tokens": 39
+      },
+      "probe_passes": [
+        true,
+        true,
+        true,
+        true
+      ],
+      "judge_scores": [
+        1,
+        1
+      ],
+      "score": 10,
+      "diff_sha256": "35f71052a9759d31b213e8826f9ca1d8395a37883a1f4b565177d969c704d197",
+      "record_sha256": {
+        "d3d960f9f600f1c0.jsonl": "1da4ea59b44c1385e54e35379b7ed9ea4d3fcebec0d1d2361c1c4f3a8f045820",
+        "d3d960f9f600f1c0.stderr": "f797f30a9cb9c325ccd6ce1ab3227374fa5e05ad78209cdbd1a55163f6703ef6",
+        "d3d960f9f600f1c0.prompt": "1139921d5931c5e6047cae541902f7f698b698f1cb65948f84425845b54bcec5",
+        "d3d960f9f600f1c0.probes": "13301141a0381763d23605433f0a7886c234b1d56026a6f7967838c006bbadcb"
+      }
+    },
+    {
+      "id": "711850de78b1705a",
+      "group": "B",
+      "text_bytes": 147,
+      "file_reads": [],
+      "usage": {
+        "input_tokens": 27958,
+        "cached_input_tokens": 7296,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 289,
+        "reasoning_output_tokens": 14
+      },
+      "probe_passes": [
+        true,
+        true,
+        true,
+        true
+      ],
+      "judge_scores": [
+        1,
+        1
+      ],
+      "score": 10,
+      "diff_sha256": "35f71052a9759d31b213e8826f9ca1d8395a37883a1f4b565177d969c704d197",
+      "record_sha256": {
+        "711850de78b1705a.jsonl": "cdc82579f44083799625e52363f3d931a9d34b704397517bd96b1f9d1e6aea3d",
+        "711850de78b1705a.stderr": "f04ab4274fe66be0db4b9277ffc3f2fefeda7c3dd7ce1a74c31c2b6d3fbfa757",
+        "711850de78b1705a.prompt": "07fec902737e9693a6b3ceac88672c2d5d1b2319d0be21e3664bcf1f457ea0f5",
+        "711850de78b1705a.probes": "13301141a0381763d23605433f0a7886c234b1d56026a6f7967838c006bbadcb"
+      }
+    },
+    {
+      "id": "2968aa213c711038",
+      "group": "C",
+      "text_bytes": 50,
+      "file_reads": [],
+      "usage": {
+        "input_tokens": 27941,
+        "cached_input_tokens": 0,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 273,
+        "reasoning_output_tokens": 0
+      },
+      "probe_passes": [
+        true,
+        true,
+        true,
+        true
+      ],
+      "judge_scores": [
+        1,
+        1
+      ],
+      "score": 10,
+      "diff_sha256": "2066f7958b6106c5af66ab68e418602a9e577378a09489735792d4573807232d",
+      "record_sha256": {
+        "2968aa213c711038.jsonl": "3c3ce3e5b3d1d950adf22ed3c0c76b888e38cfcf50097b5fbf226323b950a83e",
+        "2968aa213c711038.stderr": "365ba07edbf4b7356d374e15282d64451f57563b2c9fbf20ac7be62073836700",
+        "2968aa213c711038.prompt": "5009bc46b17a5a62b209083c6dee7f3e5cf6229ee04cf0ca72c4baf665b48698",
+        "2968aa213c711038.probes": "13301141a0381763d23605433f0a7886c234b1d56026a6f7967838c006bbadcb"
+      }
+    }
+  ],
+  "median_by_group": {
+    "A": 10,
+    "B": 10,
+    "C": 10
+  },
+  "selected_group": "C",
+  "record_sha256": {
+    "design.json": "a5804523b1cb9c97a9ddd38b872fe0e1c92b4d6ce762681789261db46d1aa802",
+    "cells.json": "23b91fc696494cb4665484ce483fed77d19f172406cdbd35cecc441bc266e0fb",
+    "probes.json": "ef6b846e1079db459eaad3e1fef607d4f08888a1346e22d96ddbf614223a6db3",
+    "judgment.json": "bd4e91b5cf48bc4e22569fa37700b7359c61b2880b1f90a80f7d93a7028aa38b",
+    "judge.jsonl": "b38ee2f96dd4fc8b526bdb00ccd0ed4b656d4c276885027c8c13c46b6debdb13",
+    "judge.prompt": "0167734472a9008d2edcb2534e19d48f200f8af8e1b3d40b50a705d34e1fbee6"
+  }
+}

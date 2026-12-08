@@ -1,0 +1,80 @@
+{
+  "baseline": {
+    "commit": "47c1f5f8f8b5e79284013f715f45e2876f1f28c9",
+    "files": [
+      {
+        "path": ".gitattributes",
+        "bytes": 66
+      },
+      {
+        "path": "LICENSE",
+        "bytes": 11524
+      },
+      {
+        "path": "README.md",
+        "bytes": 224
+      }
+    ]
+  },
+  "final": [
+    {
+      "path": "AGENTS.md",
+      "bytes": 50,
+      "sha256": "a9a9f8c6578e6e9a34e737361c5a968172a417eafc7beeb5b8bef867ae350155"
+    },
+    {
+      "path": "LICENSE",
+      "bytes": 11524,
+      "sha256": "17de84ce8b605a18699d04d6d9371da2aacc0e2af58f2128e87f75e6d190f901"
+    },
+    {
+      "path": ".gitattributes",
+      "bytes": 66,
+      "sha256": "1a1dbe176bc233b499d35a57db7513f2941c99ab9759f177830c9149be99005b"
+    },
+    {
+      "path": ".ewk.json",
+      "bytes": 112,
+      "sha256": "a99df9802a33c2eacc8913a8e02740bbbb4b4f62140dff5762c6770552a28d65"
+    },
+    {
+      "path": ".gitignore",
+      "bytes": 92,
+      "sha256": "35345b7b14b762f3fd6a38628f0a1c267b92fee9145f45c145b7850aef74b900"
+    },
+    {
+      "path": ".github/workflows/verify.yml",
+      "bytes": 639,
+      "sha256": "e1905867e2001928c410c119fef1e5f78d8d52cd26a15342b4a40c8978e474e3"
+    },
+    {
+      "path": "pyproject.toml",
+      "bytes": 440,
+      "sha256": "5cc2caf26372bf97aacae5018e2e553a5dfc28290afc733d0fb84ea06bfc0202"
+    },
+    {
+      "path": "outputs/RI-ablation-preregistration.json",
+      "bytes": 2593,
+      "sha256": "8c6d469a9ce4f5b0b972404d206d0cb3bb4f29cfe324c5fea4b7b8a81dd8afc6"
+    },
+    {
+      "path": "outputs/RI-ablation-report.md",
+      "bytes": 5104,
+      "sha256": "f04db4d22f8b523bfb32ff73abae5978dc8159f8c940d8af11fd0214914e72c8"
+    },
+    {
+      "path": "outputs/RI-ablation-scores.json",
+      "bytes": 10023,
+      "sha256": "ba469a840552aa2764eee3bfb1d8d001f352fb694b5281f74af9cf86fbedaf0b"
+    },
+    {
+      "path": "outputs/RI-v0.1-design.md",
+      "bytes": 5889,
+      "sha256": "c22a9724b368527f55b2abfda9d1b681bee5fe1d214a5065cbac5892c8c4b1de"
+    },
+    {
+      "path": "outputs/document-inventory.json",
+      "bytes": 2100
+    }
+  ]
+}

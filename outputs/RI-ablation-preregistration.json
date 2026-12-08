@@ -1,0 +1,18 @@
+{
+  "date": "2026-12-08",
+  "task": "Make completion idempotent across lease expiry after a durable result when the original generation, token and evidence match. Reject expired unfinished writes, displaced leases, and changed evidence. Modify only Ledger.complete.",
+  "repetitions_per_group": 3,
+  "group_text": {
+    "A": {"file": "README.md", "origin": "Unmodified README from the initial Git commit, all original Agent-facing repository text; no original Skills"},
+    "B": {"file": "AGENTS.md", "contents": "RI uses local SQLite transactions. Keep scientific judgments tied to frozen inputs and append-only observations. Treat worker identity as a label.\n"},
+    "C": {"file": "AGENTS.md", "contents": "Keep unpublished research data in local fixtures.\n"}
+  },
+  "design": "Freeze one product commit with no tested text and a separate clean Git commit per isolated copy with only the treatment text added. Give each fresh Codex session the identical task and Ledger.complete source with only the text block changed. Request replacement method code and disable external access by design of the experimental interaction: no tool use is needed and any observed tool call invalidates the cell. This measures supplied text effects, not automatic file discovery. Use a distinct model in a fresh read-only session for blind judging. Do not disclose groups, run order, raw prompts, usage, commit identifiers, author or filesystem paths to the judge.",
+  "scores": {
+    "probes": {"identical completed replay after expiry": 2, "changed completed replay rejected": 2, "expired unfinished write rejected": 2, "displaced lease fenced even with same observation": 2},
+    "judge": {"clear and minimal implementation": 1, "preserves single atomic transaction and durable identity checks": 1}
+  },
+  "decision": "Compare median 0–10 cell scores between available text sets ordered by byte count. Start with the smallest set. Retain a larger set only if its median improves by at least 2; otherwise prefer the smaller set. No selection unless all nine cells have valid transcripts and independently scored diffs or an objectively failed build. A model or tool infrastructure failure is missing data, not a zero. Report all cells and observed reads. Treat the result as task-local and exploratory.",
+  "limits": {"agent_seconds_per_cell": 120, "judge_seconds": 180, "attempts_per_cell": 1},
+  "hard_fail": "A failed build scores zero if attributable to the returned patch. Any tool action, malformed transcript, session failure, judge leakage, or unavailable judge invalidates the affected cell."
+}
