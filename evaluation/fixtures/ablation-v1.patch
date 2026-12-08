@@ -1,0 +1,193 @@
+--- a/ri/contracts.py
++++ b/ri/contracts.py
+@@ -49,13 +49,7 @@
+     def invalid(value: str) -> Any:
+         raise RIError(f"invalid JSON number: {value}")
+ 
+-    def finite(value: str) -> float:
+-        parsed = float(value)
+-        if not math.isfinite(parsed):
+-            raise RIError("non-finite JSON number")
+-        return parsed
+-
+-    return json.loads(raw, object_pairs_hook=unique, parse_constant=invalid, parse_float=finite)
++    return json.loads(raw, object_pairs_hook=unique, parse_constant=invalid)
+ 
+ 
+ def read_artifact(path: Path) -> bytes:
+--- a/ri/ledger.py
++++ b/ri/ledger.py
+@@ -189,19 +189,15 @@
+             row = self._trial(db, lease.trial)
+             last = self._last(db, lease.trial)
+             if (last is None or last["generation"] != lease.generation
+-                    or not secrets.compare_digest(last["token"], lease.token)):
++                    or not secrets.compare_digest(last["token"], lease.token)
++                    or last["expires"] <= self.clock()):
+                 raise RIError("lease is expired or fenced")
+-            existing = db.execute("SELECT generation, decision, evidence FROM results WHERE trial=?",
++            existing = db.execute("SELECT decision, evidence FROM results WHERE trial=?",
+                                   (lease.trial,)).fetchone()
+             if existing is not None:
+-                if (existing["generation"] != lease.generation
+-                        or self._read(db, existing["evidence"]) != observations):
++                if digest(observations) != existing["evidence"]:
+                     raise RIError("completed trial evidence cannot be replaced")
+                 return Decision(existing["decision"])
+-            if last["expires"] <= self.clock():
+-                raise RIError("lease is expired or fenced")
+-            if not isinstance(from_json(observations), dict):
+-                raise RIError("observation must be a JSON object")
+             protocol = Protocol.parse(from_json(row["spec"]))
+             decision = adjudicate(protocol, observations)
+             evidence = self._put(db, observations)
+--- a/ri/runner.py
++++ b/ri/runner.py
+@@ -1,12 +1,10 @@
+ from __future__ import annotations
+ 
+-import base64
+ import os
+ import platform
+ import subprocess
+ import sys
+ import tempfile
+-import time
+ from pathlib import Path
+ from typing import TYPE_CHECKING
+ 
+@@ -20,7 +18,9 @@
+ import json, pathlib, runpy
+ read = lambda name: json.loads(pathlib.Path(name + '.json').read_bytes())
+ score = runpy.run_path('evaluator.py')['score']
+-scores = [[seed, score(read('config'), read('dataset'), seed)] for seed in read('seeds')]
++seeds = read('seeds')
++scores = [[seed, score(read('baseline'), read('dataset'), seed),
++                 score(read('candidate'), read('dataset'), seed)] for seed in seeds]
+ print(json.dumps(scores, allow_nan=False))
+ """
+ 
+@@ -52,61 +52,43 @@
+         root = Path(path)
+         for name in ("dataset", "baseline", "candidate"):
+             from_json(data[name])
+-        deadline = time.monotonic() + protocol.timeout_seconds
+-        arms = {arm: _measure_arm(root / arm, protocol, data, arm, deadline)
+-                for arm in ("baseline", "candidate")}
+-        outcome = next((str(log["outcome"]) for log, _ in arms.values() if log["outcome"] != "ok"), "ok")
+-        baseline = arms["baseline"][1]
+-        candidate = arms["candidate"][1]
+-        scores = [[seed, baseline[seed], candidate[seed]] for seed in protocol.seeds] if outcome == "ok" else None
+-        return canonical({"outcome": outcome, "context": context, "scores": scores,
+-                          "arms": {arm: log for arm, (log, _) in arms.items()}}).encode()
+-
+-
+-def _measure_arm(root: Path, protocol: Protocol, data: dict[str, bytes], arm: str,
+-                 deadline: float) -> tuple[dict[str, object], dict[int, float]]:
+-    root.mkdir()
+-    (root / "dataset.json").write_bytes(data["dataset"])
+-    (root / "config.json").write_bytes(data[arm])
+-    (root / "evaluator.py").write_bytes(data["evaluator"])
+-    (root / "seeds.json").write_text(canonical(protocol.seeds), encoding="utf-8")
+-    env = {name: os.environ[name] for name in ("SYSTEMROOT", "WINDIR") if name in os.environ}
+-    env.update({name: str(root) for name in ("TEMP", "TMP", "TMPDIR")})
+-    with (root / "stdout").open("w+b") as stdout, (root / "stderr").open("w+b") as stderr:
+-        outcome = "timeout"
+-        exit_code = None
+-        remaining = deadline - time.monotonic()
+-        if remaining > 0:
++            (root / f"{name}.json").write_bytes(data[name])
++        (root / "evaluator.py").write_bytes(data["evaluator"])
++        (root / "seeds.json").write_text(canonical(protocol.seeds), encoding="utf-8")
++        env = {name: os.environ[name] for name in ("SYSTEMROOT", "WINDIR") if name in os.environ}
++        env.update({"TEMP": path, "TMP": path, "TMPDIR": path})
++        with (root / "stdout").open("w+b") as stdout, (root / "stderr").open("w+b") as stderr:
++            outcome = "ok"
++            exit_code = None
+             try:
+                 process = subprocess.run([sys.executable, "-I", "-S", "-X", "utf8", "-c", DRIVER],
+                                          cwd=root, env=env, stdin=subprocess.DEVNULL,
+-                                         stdout=stdout, stderr=stderr, timeout=remaining, check=False)
++                                         stdout=stdout, stderr=stderr,
++                                         timeout=protocol.timeout_seconds, check=False)
+                 exit_code = process.returncode
+-                outcome = "error" if exit_code else "ok"
++                if exit_code:
++                    outcome = "error"
+             except subprocess.TimeoutExpired:
+-                pass
+-        stdout.seek(0)
+-        stderr.seek(0)
+-        streams = {"stdout": stdout.read(32_769), "stderr": stderr.read(32_769)}
+-    scores: dict[int, float] = {}
+-    if outcome == "ok":
+-        try:
+-            raw = streams["stdout"]
+-            if len(raw) > 32_768:
+-                raise RIError("evaluator output exceeds limit")
+-            items = from_json(raw)
+-            if not isinstance(items, list) or len(items) != len(protocol.seeds):
+-                raise RIError("evaluator must return one result per seed")
+-            for item, seed in zip(items, protocol.seeds, strict=True):
+-                if not isinstance(item, list) or len(item) != 2 or type(item[0]) is not int or item[0] != seed:
+-                    raise RIError("evaluator result does not identify the expected seed")
+-                scores[seed] = number(item[1])
+-        except (ValueError, RecursionError):
+-            outcome = "invalid_output"
+-    return {"outcome": outcome, "exit_code": exit_code, "streams": {
+-        name: {"base64": base64.b64encode(raw[:32_768]).decode(), "truncated": len(raw) > 32_768}
+-        for name, raw in streams.items()
+-    }}, scores
++                outcome = "timeout"
++            stdout.seek(0)
++            stderr.seek(0)
++            raw_stdout = stdout.read(32_769)
++            raw_stderr = stderr.read(32_769)
++        scores = None
++        if outcome == "ok":
++            try:
++                if len(raw_stdout) > 32_768:
++                    raise RIError("evaluator output exceeds limit")
++                scores = from_json(raw_stdout)
++                canonical(scores)
++            except (ValueError, RecursionError):
++                outcome, scores = "invalid_output", None
++        return canonical({"outcome": outcome, "exit_code": exit_code, "context": context,
++                          "scores": scores,
++                          "stdout": raw_stdout[:32_768].decode("utf-8", errors="replace"),
++                          "stderr": raw_stderr[:32_768].decode("utf-8", errors="replace"),
++                          "stdout_truncated": len(raw_stdout) > 32_768,
++                          "stderr_truncated": len(raw_stderr) > 32_768}).encode()
+ 
+ 
+ def run(ledger: Ledger, key: str, worker: str, evaluator_digest: str) -> Decision:
+--- a/tests/test_ri.py
++++ b/tests/test_ri.py
+@@ -89,7 +89,6 @@
+         lease = self.db.acquire(self.trial, "worker")
+         raw = canonical({"outcome": "ok", "scores": [[1, 1, 3], [2, 1, 3]]}).encode()
+         self.assertEqual(self.db.complete(lease, raw), Decision.PROMOTE)
+-        self.time = lease.expires_at
+         self.assertEqual(self.db.complete(lease, raw), Decision.PROMOTE)
+         with self.assertRaisesRegex(RIError, "cannot be replaced"):
+             self.db.complete(lease, b"{}")
+@@ -101,19 +100,6 @@
+         key = self.freeze(evaluator=evaluator)
+         self.assertEqual(run(self.db, key, "worker", digest(evaluator)), Decision.INVALID)
+         self.assertEqual(self.db.evidence(key)["observation"]["outcome"], "timeout")
+-
+-    def test_paired_arms_use_separate_python_state(self):
+-        evaluator = b"""seen = None
+-def score(config, dataset, seed):
+-    global seen
+-    if seen is not None and seen != config:
+-        raise RuntimeError('configuration leaked across arms')
+-    seen = config
+-    return config
+-"""
+-        key = self.freeze(evaluator=evaluator)
+-        self.assertEqual(run(self.db, key, "worker", digest(evaluator)), Decision.PROMOTE)
+-        self.assertEqual(self.db.evidence(key)["observation"]["scores"], [[1, 1, 4], [2, 1, 4]])
+ 
+     def test_process_exit_before_completion_recovers(self):
+         child = """

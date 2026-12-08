@@ -23,14 +23,19 @@
       "sha256": "a9a9f8c6578e6e9a34e737361c5a968172a417eafc7beeb5b8bef867ae350155"
     },
     {
+      "path": "README.md",
+      "bytes": 1577,
+      "sha256": "457b8ca7583800d5a01ad9bb454720e1b1d8767288a5616f5f67cfe1a61a27e8"
+    },
+    {
       "path": "LICENSE",
       "bytes": 11524,
       "sha256": "17de84ce8b605a18699d04d6d9371da2aacc0e2af58f2128e87f75e6d190f901"
     },
     {
       "path": ".gitattributes",
-      "bytes": 66,
-      "sha256": "1a1dbe176bc233b499d35a57db7513f2941c99ab9759f177830c9149be99005b"
+      "bytes": 128,
+      "sha256": "8a1e6364c85ba1489f54957dcaea2346a9ef4d102a43c072d7e8f9c80731d911"
     },
     {
       "path": ".ewk.json",
@@ -44,13 +49,13 @@
     },
     {
       "path": ".github/workflows/verify.yml",
-      "bytes": 729,
-      "sha256": "af4633ef885874e921f04692b74febe04078759dabff79512bca8cdfb3cc5091"
+      "bytes": 1124,
+      "sha256": "c3d8cf3fd959b3203f5c5a4ae0bea478293ba82e9afdc4d63ba548f1c4ba74a3"
     },
     {
       "path": "pyproject.toml",
-      "bytes": 440,
-      "sha256": "5cc2caf26372bf97aacae5018e2e553a5dfc28290afc733d0fb84ea06bfc0202"
+      "bytes": 507,
+      "sha256": "d7c20a158c256f03f7633e721eaf6ad2e71489232c4bc2bfd2ce79c48343521c"
     },
     {
       "path": "outputs/RI-ablation-preregistration.json",
@@ -73,8 +78,28 @@
       "sha256": "c22a9724b368527f55b2abfda9d1b681bee5fe1d214a5065cbac5892c8c4b1de"
     },
     {
+      "path": "outputs/RI-v0.2-design.md",
+      "bytes": 4793,
+      "sha256": "a81ee8ef2a22f4d79d8c77c334416bdfd2c0ce95623b9c61735de4be93cc9787"
+    },
+    {
+      "path": "outputs/RI-v0.2-native-results.json",
+      "bytes": 12332,
+      "sha256": "e77c923f51b810a133be9de1174352495c76a67d190a3cd59137354920131cdb"
+    },
+    {
+      "path": "outputs/RI-v0.2-native-study.json",
+      "bytes": 1603,
+      "sha256": "77351d6d3df7076eddb9a8e6a48bdb04daa1fcc11be4b7a83448a6516c85e45b"
+    },
+    {
+      "path": "outputs/RI-v0.2-validation.md",
+      "bytes": 5124,
+      "sha256": "7f193eca886caf00e3633ff1684cc6c9cbc369ab8cdddada1713264aec166876"
+    },
+    {
       "path": "outputs/document-inventory.json",
-      "bytes": 2100
+      "bytes": 2909
     }
   ]
 }

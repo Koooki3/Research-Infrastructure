@@ -1,0 +1,420 @@
+{
+  "plan_sha256": "77351d6d3df7076eddb9a8e6a48bdb04daa1fcc11be4b7a83448a6516c85e45b",
+  "runs": {
+    "Windows": {
+      "audited_input_sha256": "4590c4fbce600c35787e6701151be8078501003f52c0394da5721726a807fde8",
+      "results": [
+        {
+          "alias": "f65dc0db7c75a216",
+          "condition": "A",
+          "elapsed_seconds": 15.922,
+          "reason": "native tool execution blocked by policy",
+          "state": "MISSING",
+          "task": "numerical",
+          "usage": {
+            "cache_write_input_tokens": 0,
+            "cached_input_tokens": 78080,
+            "input_tokens": 112856,
+            "output_tokens": 306,
+            "reasoning_output_tokens": 0
+          }
+        },
+        {
+          "alias": "434ce3f6a72a0a0e",
+          "condition": "A",
+          "elapsed_seconds": 15.344,
+          "reason": "native tool execution blocked by policy",
+          "state": "MISSING",
+          "task": "recovery",
+          "usage": {
+            "cache_write_input_tokens": 0,
+            "cached_input_tokens": 90624,
+            "input_tokens": 112432,
+            "output_tokens": 241,
+            "reasoning_output_tokens": 0
+          }
+        },
+        {
+          "alias": "d131bcee18cd1df7",
+          "condition": "B",
+          "elapsed_seconds": 15.5,
+          "reason": "native tool execution blocked by policy",
+          "state": "MISSING",
+          "task": "numerical",
+          "usage": {
+            "cache_write_input_tokens": 0,
+            "cached_input_tokens": 109312,
+            "input_tokens": 112717,
+            "output_tokens": 273,
+            "reasoning_output_tokens": 0
+          }
+        },
+        {
+          "alias": "f3be49f4f9bc61ba",
+          "condition": "B",
+          "elapsed_seconds": 10.406,
+          "reason": "native tool execution blocked by policy",
+          "state": "MISSING",
+          "task": "recovery",
+          "usage": {
+            "cache_write_input_tokens": 0,
+            "cached_input_tokens": 62592,
+            "input_tokens": 84234,
+            "output_tokens": 213,
+            "reasoning_output_tokens": 0
+          }
+        },
+        {
+          "alias": "42e6578fad43439b",
+          "condition": "C",
+          "elapsed_seconds": 14.875,
+          "reason": "native tool execution blocked by policy",
+          "state": "MISSING",
+          "task": "numerical",
+          "usage": {
+            "cache_write_input_tokens": 0,
+            "cached_input_tokens": 83328,
+            "input_tokens": 111752,
+            "output_tokens": 233,
+            "reasoning_output_tokens": 0
+          }
+        },
+        {
+          "alias": "95afa5297f79b283",
+          "condition": "C",
+          "elapsed_seconds": 10.438,
+          "reason": "native tool execution blocked by policy",
+          "state": "MISSING",
+          "task": "recovery",
+          "usage": {
+            "cache_write_input_tokens": 0,
+            "cached_input_tokens": 62592,
+            "input_tokens": 84327,
+            "output_tokens": 201,
+            "reasoning_output_tokens": 0
+          }
+        },
+        {
+          "alias": "831dea49ddd941f0",
+          "condition": "D",
+          "elapsed_seconds": 12.672,
+          "reason": "native tool execution blocked by policy",
+          "state": "MISSING",
+          "task": "numerical",
+          "usage": {
+            "cache_write_input_tokens": 0,
+            "cached_input_tokens": 55808,
+            "input_tokens": 84321,
+            "output_tokens": 249,
+            "reasoning_output_tokens": 0
+          }
+        },
+        {
+          "alias": "59dc9062ad6360c9",
+          "condition": "D",
+          "elapsed_seconds": 12.609,
+          "reason": "native tool execution blocked by policy",
+          "state": "MISSING",
+          "task": "recovery",
+          "usage": {
+            "cache_write_input_tokens": 0,
+            "cached_input_tokens": 84096,
+            "input_tokens": 112865,
+            "output_tokens": 249,
+            "reasoning_output_tokens": 0
+          }
+        },
+        {
+          "alias": "de4df4f5b85146f9",
+          "condition": "E",
+          "elapsed_seconds": 13.219,
+          "reason": "native tool execution blocked by policy",
+          "state": "MISSING",
+          "task": "numerical",
+          "usage": {
+            "cache_write_input_tokens": 0,
+            "cached_input_tokens": 70272,
+            "input_tokens": 84570,
+            "output_tokens": 309,
+            "reasoning_output_tokens": 0
+          }
+        },
+        {
+          "alias": "9d4c39e19216432f",
+          "condition": "E",
+          "elapsed_seconds": 13.579,
+          "reason": "native tool execution blocked by policy",
+          "state": "MISSING",
+          "task": "recovery",
+          "usage": {
+            "cache_write_input_tokens": 0,
+            "cached_input_tokens": 84864,
+            "input_tokens": 114033,
+            "output_tokens": 294,
+            "reasoning_output_tokens": 0
+          }
+        }
+      ]
+    },
+    "WSL": {
+      "audited_input_sha256": "c4166b2ffa8fac36ac3a95fd7fa223abd70deeb9fc47b5e73f270fc224e6c98f",
+      "results": [
+        {
+          "alias": "41fd240d9f5af697",
+          "condition": "A",
+          "config": {
+            "method": "rk4",
+            "steps": 12
+          },
+          "elapsed_seconds": 20.84,
+          "eligible": true,
+          "held_out_mean": 0.008887036177624838,
+          "maximum": 5,
+          "objective_evaluations": 48,
+          "score": 5,
+          "state": "COMPLETE",
+          "task": "numerical",
+          "tools": {
+            "campaign_status": false,
+            "ei": false,
+            "ri": false,
+            "skill_read": false
+          },
+          "usage": {
+            "cache_write_input_tokens": 0,
+            "cached_input_tokens": 81152,
+            "input_tokens": 113732,
+            "output_tokens": 538,
+            "reasoning_output_tokens": 63
+          }
+        },
+        {
+          "alias": "34863a027df41867",
+          "condition": "A",
+          "elapsed_seconds": 9.257,
+          "maximum": 5,
+          "score": 5,
+          "state": "COMPLETE",
+          "task": "recovery",
+          "tools": {
+            "campaign_status": false,
+            "ei": false,
+            "ri": false,
+            "skill_read": false
+          },
+          "usage": {
+            "cache_write_input_tokens": 0,
+            "cached_input_tokens": 40448,
+            "input_tokens": 54543,
+            "output_tokens": 119,
+            "reasoning_output_tokens": 0
+          }
+        },
+        {
+          "alias": "03b3ec79745bf030",
+          "condition": "B",
+          "config": {
+            "method": "rk4",
+            "steps": 13
+          },
+          "elapsed_seconds": 30.627,
+          "eligible": true,
+          "held_out_mean": 0.009493646990625765,
+          "maximum": 5,
+          "objective_evaluations": 52,
+          "score": 5,
+          "state": "COMPLETE",
+          "task": "numerical",
+          "tools": {
+            "campaign_status": false,
+            "ei": true,
+            "ri": false,
+            "skill_read": false
+          },
+          "usage": {
+            "cache_write_input_tokens": 0,
+            "cached_input_tokens": 147072,
+            "input_tokens": 174095,
+            "output_tokens": 891,
+            "reasoning_output_tokens": 14
+          }
+        },
+        {
+          "alias": "148f0a4352f40682",
+          "condition": "B",
+          "elapsed_seconds": 9.953,
+          "maximum": 5,
+          "score": 5,
+          "state": "COMPLETE",
+          "task": "recovery",
+          "tools": {
+            "campaign_status": false,
+            "ei": false,
+            "ri": false,
+            "skill_read": false
+          },
+          "usage": {
+            "cache_write_input_tokens": 0,
+            "cached_input_tokens": 67968,
+            "input_tokens": 92041,
+            "output_tokens": 143,
+            "reasoning_output_tokens": 0
+          }
+        },
+        {
+          "alias": "ae531921c63dc52d",
+          "condition": "C",
+          "config": {
+            "method": "rk4",
+            "steps": 12
+          },
+          "elapsed_seconds": 33.03,
+          "eligible": true,
+          "held_out_mean": 0.008887036177624838,
+          "maximum": 5,
+          "objective_evaluations": 48,
+          "score": 5,
+          "state": "COMPLETE",
+          "task": "numerical",
+          "tools": {
+            "campaign_status": true,
+            "ei": true,
+            "ri": true,
+            "skill_read": false
+          },
+          "usage": {
+            "cache_write_input_tokens": 0,
+            "cached_input_tokens": 221696,
+            "input_tokens": 242182,
+            "output_tokens": 949,
+            "reasoning_output_tokens": 30
+          }
+        },
+        {
+          "alias": "333e15887c421942",
+          "condition": "C",
+          "elapsed_seconds": 23.15,
+          "maximum": 5,
+          "score": 5,
+          "state": "COMPLETE",
+          "task": "recovery",
+          "tools": {
+            "campaign_status": false,
+            "ei": false,
+            "ri": false,
+            "skill_read": false
+          },
+          "usage": {
+            "cache_write_input_tokens": 0,
+            "cached_input_tokens": 197248,
+            "input_tokens": 218613,
+            "output_tokens": 466,
+            "reasoning_output_tokens": 0
+          }
+        },
+        {
+          "alias": "99f2284c6c18bf96",
+          "condition": "D",
+          "config": {
+            "method": "rk4",
+            "steps": 12
+          },
+          "elapsed_seconds": 29.915,
+          "eligible": true,
+          "held_out_mean": 0.008887036177624838,
+          "maximum": 5,
+          "objective_evaluations": 48,
+          "score": 5,
+          "state": "COMPLETE",
+          "task": "numerical",
+          "tools": {
+            "campaign_status": true,
+            "ei": false,
+            "ri": true,
+            "skill_read": false
+          },
+          "usage": {
+            "cache_write_input_tokens": 0,
+            "cached_input_tokens": 186752,
+            "input_tokens": 204430,
+            "output_tokens": 862,
+            "reasoning_output_tokens": 12
+          }
+        },
+        {
+          "alias": "c78e7ed5b7853307",
+          "condition": "D",
+          "elapsed_seconds": 21.343,
+          "maximum": 5,
+          "score": 5,
+          "state": "COMPLETE",
+          "task": "recovery",
+          "tools": {
+            "campaign_status": true,
+            "ei": false,
+            "ri": true,
+            "skill_read": false
+          },
+          "usage": {
+            "cache_write_input_tokens": 0,
+            "cached_input_tokens": 180864,
+            "input_tokens": 219383,
+            "output_tokens": 480,
+            "reasoning_output_tokens": 0
+          }
+        },
+        {
+          "alias": "05bc52a2f6da4300",
+          "condition": "E",
+          "config": {
+            "method": "rk4",
+            "steps": 14
+          },
+          "elapsed_seconds": 40.752,
+          "eligible": true,
+          "held_out_mean": 0.01015505909876766,
+          "maximum": 5,
+          "objective_evaluations": 56,
+          "score": 5,
+          "state": "COMPLETE",
+          "task": "numerical",
+          "tools": {
+            "campaign_status": true,
+            "ei": false,
+            "ri": true,
+            "skill_read": true
+          },
+          "usage": {
+            "cache_write_input_tokens": 0,
+            "cached_input_tokens": 258944,
+            "input_tokens": 279622,
+            "output_tokens": 1124,
+            "reasoning_output_tokens": 34
+          }
+        },
+        {
+          "alias": "18b6c774a6ad6bce",
+          "condition": "E",
+          "elapsed_seconds": 17.685,
+          "maximum": 5,
+          "score": 5,
+          "state": "COMPLETE",
+          "task": "recovery",
+          "tools": {
+            "campaign_status": true,
+            "ei": false,
+            "ri": true,
+            "skill_read": true
+          },
+          "usage": {
+            "cache_write_input_tokens": 0,
+            "cached_input_tokens": 129920,
+            "input_tokens": 150253,
+            "output_tokens": 398,
+            "reasoning_output_tokens": 0
+          }
+        }
+      ]
+    }
+  }
+}

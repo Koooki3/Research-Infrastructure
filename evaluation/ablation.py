@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import ast
+import argparse
 import hashlib
 import json
 import random
 import re
 import shutil
+import statistics
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -19,6 +21,9 @@ FILES = ("ri/__init__.py", "ri/__main__.py", "ri/contracts.py", "ri/ledger.py", 
          "tests/test_ri.py", "pyproject.toml", ".gitignore", "LICENSE", ".gitattributes")
 AGENT = "gpt-6.2-sol"
 JUDGE = "gpt-6.2-astra"
+RELEASE = "4abb3343eefc7946a22dbce63b9794931ad3cfd7"
+BASE_TREE = "c0d7defa4ac172c4ebf75c456ac65bb2c515ee31"
+PATCH = ROOT / "evaluation" / "fixtures" / "ablation-v1.patch"
 PROBE = r'''
 import json, tempfile
 from pathlib import Path
@@ -151,13 +156,7 @@ def prepare() -> None:
     WORK.mkdir(parents=True)
     (WORK / "neutral").mkdir()
     base = WORK / "base"
-    base.mkdir()
-    for name in FILES:
-        target = base / name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(ROOT / name, target)
-    git(base, "init", "-q")
-    git(base, "add", ".")
+    reconstruct(base)
     git(base, "commit", "-qm", "Freeze product and tests")
     plan = json.loads(PLAN.read_bytes())
     original = git(ROOT, "show", "47c1f5f8f8b5e79284013f715f45e2876f1f28c9:README.md").decode()
@@ -182,6 +181,42 @@ def prepare() -> None:
                      "bytes": len(treatment.encode()), "head": git(folder, "rev-parse", "HEAD").decode().strip()})
     save(WORK / "design.json", {"base": git(base, "rev-parse", "HEAD").decode().strip(), "rows": rows,
                                  "prereg_sha256": hashlib.sha256(PLAN.read_bytes()).hexdigest()})
+
+
+def reconstruct(base: Path) -> None:
+    fixtures = {
+        "preregistration": (PLAN.read_bytes(), "8c6d469a9ce4f5b0b972404d206d0cb3bb4f29cfe324c5fea4b7b8a81dd8afc6"),
+        "patch": (PATCH.read_bytes(), "96bce6ece336bfff149e821786acf0b5a5360f7d05901d075d144c00a2bd75aa"),
+        "probe": (PROBE.encode(), "953567339d23afb6936835c0a43669ba13a2393c2c4c2861bdf19775513d3763"),
+    }
+    for name, (content, sha) in fixtures.items():
+        if hashlib.sha256(content.replace(b"\r\n", b"\n")).hexdigest() != sha:
+            raise SystemExit(f"frozen {name} digest has changed")
+    base.mkdir(parents=True)
+    git(base, "init", "-q")
+    for name in FILES:
+        target = base / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(git(ROOT, "show", f"{RELEASE}:{name}"))
+    git(base, "apply", "--whitespace=nowarn", str(PATCH))
+    git(base, "add", ".")
+    if git(base, "write-tree").decode().strip() != BASE_TREE:
+        raise SystemExit("reconstructed product tree differs from frozen baseline")
+
+
+def check_baseline() -> None:
+    base = WORK / "baseline-check"
+    reconstruct(base)
+    print(json.dumps({"baseline_tree": BASE_TREE, "negative_control": baseline_control(base)}))
+
+
+def baseline_control(folder: Path) -> list[bool]:
+    clean = subprocess.run([sys.executable, "-B", "-c", PROBE], cwd=folder,
+                           capture_output=True, timeout=20, check=True)
+    control = json.loads(clean.stdout)
+    if control != [False, True, True, True]:
+        raise SystemExit(f"baseline negative control differs: {control}")
+    return control
 
 
 def collect() -> None:
@@ -210,12 +245,7 @@ def probes() -> None:
                 row["probes"] = values
             else:
                 row["probes"] = [False] * 4
-    clean = subprocess.run([sys.executable, "-B", "-c", PROBE], cwd=WORK / "base",
-                           capture_output=True, timeout=20, check=True)
-    control = json.loads(clean.stdout)
-    if control != [False, True, True, True]:
-        raise SystemExit(f"baseline negative control differs: {control}")
-    save(WORK / "probes.json", {"baseline": control, "cells": rows})
+    save(WORK / "probes.json", {"baseline": baseline_control(WORK / "base"), "cells": rows})
 
 
 def judge() -> None:
@@ -255,5 +285,43 @@ def judge() -> None:
     save(path, {"audited_model": JUDGE, "audit": audit, "scores": scores})
 
 
+def aggregate() -> None:
+    """Recompute descriptive scores from existing records without new model calls."""
+    design = json.loads((WORK / "design.json").read_bytes())
+    probe = json.loads((WORK / "probes.json").read_bytes())
+    decisions = json.loads((WORK / "judgment.json").read_bytes())["scores"] or {}
+    scores: dict[str, list[int]] = {"A": [], "B": [], "C": []}
+    records = []
+    fixtures = {item["alias"]: item for item in design["rows"]}
+    for cell in sorted(probe["cells"], key=lambda item: item["alias"]):
+        alias = cell["alias"]
+        group = fixtures[alias]["group"]
+        value = None
+        if cell["build"] is False:
+            value = 0
+        elif cell["build"] is True and alias in decisions and cell["probes"] is not None:
+            value = 2 * sum(cell["probes"]) + sum(decisions[alias])
+        if value is not None:
+            scores[group].append(value)
+        records.append({"alias": alias, "group": group, "score": value})
+    medians = {group: statistics.median(values) if len(values) == 3 else None for group, values in scores.items()}
+    selected = None
+    if all(value is not None for value in medians.values()):
+        group_bytes = {item["group"]: item["bytes"] for item in fixtures.values()}
+        ordered = sorted(medians, key=group_bytes.__getitem__)
+        selected = ordered[0]
+        for other in ordered[1:]:
+            if medians[other] - medians[selected] >= 2:
+                selected = other
+    print(json.dumps({"cells": records, "medians": medians, "selected_group": selected}, sort_keys=True))
+
+
 if __name__ == "__main__":
-    {"prepare": prepare, "collect": collect, "probes": probes, "judge": judge}[sys.argv[1]]()
+    actions = {"prepare": prepare, "collect": collect, "probes": probes, "judge": judge,
+               "check-baseline": check_baseline, "aggregate": aggregate}
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("action", choices=actions)
+    cli.add_argument("--work", type=Path, default=WORK)
+    options = cli.parse_args()
+    WORK = options.work.resolve()
+    actions[options.action]()

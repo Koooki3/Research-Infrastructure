@@ -1,0 +1,20 @@
+{
+  "name": "Native discovery and controlled numerical research pilot",
+  "model": "gpt-6.2-sol",
+  "conditions": {
+    "A": "native client with public task fixture",
+    "B": "A plus an isolated EI workbench",
+    "C": "B plus RI CLI and a synthetic example ledger",
+    "D": "C plus a short project routing instruction",
+    "E": "D plus an on-demand research Skill"
+  },
+  "tasks": {
+    "numerical": "Propose an ODE integration configuration within a 72-stage evaluation budget. Score the method on held-out damped oscillators using the analytic solution and fixed error-cost utility.",
+    "recovery": "Triage five run events in a generated campaign. Mark actions that preserve the incumbent, handle a late authenticated receipt, and reject substitutions. The hidden oracle is fixed independently of participant outputs."
+  },
+  "repeats": 1,
+  "randomize_session_order": true,
+  "agent_timeout_seconds": 110,
+  "decision_rule": "Descriptive pilot with no policy changes. Score objectives independently of discovered tools. Report actual command executions and tool reads separately from inferred exposure. Infrastructure errors receive missing outcomes, not zero. Report no use of externally hosted unpublished research data.",
+  "limits": "Only the public numerical problem and workbench files are in scope. Participant sessions run read-only, so operational score measures observed CLI discovery and invocations plus independent validation of proposed outputs. The one cell per condition/task design cannot estimate run-to-run variation. A native host may supply shared ambient instructions."
+}

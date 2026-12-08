@@ -37,11 +37,13 @@ def main() -> None:
     commands = {
         "repo-guard": [ewk, "guard", "--base", args.base],
         "instruction-lint": ["evaluation/lint_instructions.py"],
-        "lint": ["-m", "ruff", "check", "ri", "tests", "evaluation"],
+        "lint": ["-m", "ruff", "check", "ri", "tests", "evaluation", "examples"],
         "types": ["-m", "mypy"],
         "tests": ["-m", "unittest", "discover", "-s", "tests", "-v"],
         "cli-demo": ["-m", "ri", "--db", str(receipt.with_suffix(".sqlite3")), "demo"],
         "wheel-install": ["evaluation/verify_package.py"],
+        "candidate-runtime-ei": ["evaluation/verify_runtime_ei.py", "--ewk", ewk],
+        "campaign-mutations": ["evaluation/campaign_mutations.py"],
     }
     for name, command in commands.items():
         execute(ewk, "run", "--evidence", str(receipt), "--id", name, "--timeout", "90",

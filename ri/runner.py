@@ -3,14 +3,15 @@ from __future__ import annotations
 import base64
 import os
 import platform
-import subprocess
+import random
 import sys
 import tempfile
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .contracts import Decision, Protocol, RIError, canonical, from_json, number
+from .contracts import Decision, Protocol, RIError, canonical, from_json, identity, number
+from .process import capture
 
 if TYPE_CHECKING:
     from .ledger import Ledger
@@ -18,6 +19,17 @@ if TYPE_CHECKING:
 # Executed in the child interpreter. Only the operator-supplied evaluator is code.
 DRIVER = """
 import json, pathlib, runpy
+import sys
+if sys.stdin.buffer.read(1) != b'1':
+    raise SystemExit('supervisor did not authorize evaluation start')
+if sys.platform.startswith('linux'):
+    import resource
+    for name, cap in ((resource.RLIMIT_AS, 512 * 1024**2),
+                      (resource.RLIMIT_FSIZE, 2 * 1024**2), (resource.RLIMIT_NOFILE, 64)):
+        soft, hard = resource.getrlimit(name)
+        limits = [cap] + [limit for limit in (soft, hard) if limit != resource.RLIM_INFINITY]
+        cap = min(limits)
+        resource.setrlimit(name, (cap, cap))
 read = lambda name: json.loads(pathlib.Path(name + '.json').read_bytes())
 score = runpy.run_path('evaluator.py')['score']
 scores = [[seed, score(read('config'), read('dataset'), seed)] for seed in read('seeds')]
@@ -64,7 +76,7 @@ def measure(protocol: Protocol, data: dict[str, bytes], scratch: Path) -> bytes:
 
 
 def _measure_arm(root: Path, protocol: Protocol, data: dict[str, bytes], arm: str,
-                 deadline: float) -> tuple[dict[str, object], dict[int, float]]:
+                 deadline: float, output_limit: int = 32_768) -> tuple[dict[str, object], dict[int, float]]:
     root.mkdir()
     (root / "dataset.json").write_bytes(data["dataset"])
     (root / "config.json").write_bytes(data[arm])
@@ -72,27 +84,26 @@ def _measure_arm(root: Path, protocol: Protocol, data: dict[str, bytes], arm: st
     (root / "seeds.json").write_text(canonical(protocol.seeds), encoding="utf-8")
     env = {name: os.environ[name] for name in ("SYSTEMROOT", "WINDIR") if name in os.environ}
     env.update({name: str(root) for name in ("TEMP", "TMP", "TMPDIR")})
-    with (root / "stdout").open("w+b") as stdout, (root / "stderr").open("w+b") as stderr:
-        outcome = "timeout"
-        exit_code = None
-        remaining = deadline - time.monotonic()
-        if remaining > 0:
-            try:
-                process = subprocess.run([sys.executable, "-I", "-S", "-X", "utf8", "-c", DRIVER],
-                                         cwd=root, env=env, stdin=subprocess.DEVNULL,
-                                         stdout=stdout, stderr=stderr, timeout=remaining, check=False)
-                exit_code = process.returncode
-                outcome = "error" if exit_code else "ok"
-            except subprocess.TimeoutExpired:
-                pass
-        stdout.seek(0)
-        stderr.seek(0)
-        streams = {"stdout": stdout.read(32_769), "stderr": stderr.read(32_769)}
+    outcome = "timeout"
+    exit_code = None
+    streams = {"stdout": b"", "stderr": b""}
+    remaining = deadline - time.monotonic()
+    if remaining > 0:
+        try:
+            observed = capture([sys.executable, "-I", "-S", "-X", "utf8", "-c", DRIVER],
+                               root, env, remaining, output_limit)
+        except OSError as error:
+            outcome = "error"
+            streams["stderr"] = f"{type(error).__name__}: {error}".encode()[:output_limit + 1]
+        else:
+            exit_code = observed.exit_code
+            outcome = observed.stop_reason or ("error" if exit_code else "ok")
+            streams = observed.streams
     scores: dict[int, float] = {}
     if outcome == "ok":
         try:
             raw = streams["stdout"]
-            if len(raw) > 32_768:
+            if len(raw) > output_limit:
                 raise RIError("evaluator output exceeds limit")
             items = from_json(raw)
             if not isinstance(items, list) or len(items) != len(protocol.seeds):
@@ -104,9 +115,48 @@ def _measure_arm(root: Path, protocol: Protocol, data: dict[str, bytes], arm: st
         except (ValueError, RecursionError):
             outcome = "invalid_output"
     return {"outcome": outcome, "exit_code": exit_code, "streams": {
-        name: {"base64": base64.b64encode(raw[:32_768]).decode(), "truncated": len(raw) > 32_768}
+        name: {"base64": base64.b64encode(raw[:output_limit]).decode(), "truncated": len(raw) > output_limit}
         for name, raw in streams.items()
     }}, scores
+
+
+def paired_order(protocol: Protocol) -> list[tuple[int, str]]:
+    arms = ["baseline", "candidate"]
+    schedule = [arms[index % 2] for index in range(len(protocol.seeds))]
+    random.Random(int(identity(["balanced-pairs-v1", protocol.seeds]), 16)).shuffle(schedule)
+    return [(seed, arm) for seed, first in zip(protocol.seeds, schedule, strict=True)
+            for arm in (first, arms[1 - arms.index(first)])]
+
+
+def measure_campaign(protocol: Protocol, data: dict[str, bytes], scratch: Path) -> bytes:
+    """Use separate seed processes, a frozen balanced order and equal arm budgets."""
+    from dataclasses import replace
+
+    scratch.mkdir(parents=True, exist_ok=True)
+    order = paired_order(protocol)
+    remaining = dict.fromkeys(("baseline", "candidate"), protocol.timeout_seconds / 2)
+    logs: dict[str, list[dict[str, object]]] = {arm: [] for arm in remaining}
+    scores: dict[str, dict[int, float]] = {arm: {} for arm in remaining}
+    with tempfile.TemporaryDirectory(prefix="paired-", dir=scratch) as path:
+        root = Path(path)
+        for seed, arm in order:
+            start = time.monotonic()
+            log, result = _measure_arm(root / f"{seed}-{arm}", replace(protocol, seeds=(seed,)),
+                                       data, arm, start + remaining[arm], 1024)
+            remaining[arm] = max(0, remaining[arm] - (time.monotonic() - start))
+            logs[arm].append({"seed": seed, **log})
+            scores[arm].update(result)
+    arms: dict[str, dict[str, object]] = {}
+    for arm, runs in logs.items():
+        outcome = next((str(run["outcome"]) for run in runs if run["outcome"] != "ok"), "ok")
+        stdout = canonical([[seed, scores[arm][seed]] for seed in protocol.seeds]).encode() if outcome == "ok" else b""
+        arms[arm] = {"outcome": outcome, "exit_code": 0 if outcome == "ok" else None, "runs": runs,
+                     "streams": {"stdout": {"base64": base64.b64encode(stdout).decode(), "truncated": False},
+                                 "stderr": {"base64": "", "truncated": False}}}
+    outcome = next((str(log["outcome"]) for log in arms.values() if log["outcome"] != "ok"), "ok")
+    pairs = ([[seed, scores["baseline"][seed], scores["candidate"][seed]] for seed in protocol.seeds]
+             if outcome == "ok" else None)
+    return canonical({"outcome": outcome, "scores": pairs, "arms": arms, "order": order}).encode()
 
 
 def run(ledger: Ledger, key: str, worker: str, evaluator_digest: str) -> Decision:

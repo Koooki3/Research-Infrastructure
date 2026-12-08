@@ -1,2 +1,3 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+evaluation/fixtures/ablation-v1.patch text eol=lf -whitespace

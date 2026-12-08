@@ -233,11 +233,11 @@ class Ledger:
                 "SELECT generation, expires, worker FROM attempts WHERE trial=? ORDER BY generation", (key,)
             )]
             if result is None:
-                return {"trial": trial, "attempts": attempts, "result": None}
+                return {"trial": trial, "attempts": attempts, "result": None, "provenance": "UNATTESTED"}
             raw = self._read(db, result["evidence"])
             if adjudicate(Protocol.parse(trial["spec"]), raw) != result["decision"]:
                 raise RIError("recorded decision diverges from evidence")
-            return {"trial": trial, "attempts": attempts, "result": dict(result),
+            return {"trial": trial, "attempts": attempts, "result": dict(result), "provenance": "UNATTESTED",
                     "observation": from_json(raw)}
 
 
