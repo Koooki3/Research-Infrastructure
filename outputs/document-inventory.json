@@ -49,8 +49,8 @@
     },
     {
       "path": ".github/workflows/verify.yml",
-      "bytes": 1124,
-      "sha256": "c3d8cf3fd959b3203f5c5a4ae0bea478293ba82e9afdc4d63ba548f1c4ba74a3"
+      "bytes": 1141,
+      "sha256": "438898dcc6c5139b0eeb5cfacd0cb3ef99b0e0d0837a5b2efe03a2ee768fdd9f"
     },
     {
       "path": "pyproject.toml",
