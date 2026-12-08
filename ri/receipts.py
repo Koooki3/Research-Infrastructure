@@ -20,6 +20,7 @@ class ExecutionReceipt:
     execution: dict[str, str]
     elapsed_ms: int
     observation: dict[str, Any]
+    timing: dict[str, float] | None = None
 
     def seal(self, key: bytes) -> bytes:
         validate_key(key)
@@ -47,7 +48,8 @@ def open_receipt(raw: bytes, key: bytes, fingerprint: str) -> dict[str, Any]:
     if not hmac.compare_digest(expected, envelope["tag"]):
         raise RIError("execution receipt authentication failed")
     content = from_json(envelope["payload"])
-    if not isinstance(content, dict) or set(content) != set(ExecutionReceipt.__dataclass_fields__):
+    fields = set(ExecutionReceipt.__dataclass_fields__)
+    if not isinstance(content, dict) or set(content) not in (fields, fields - {"timing"}):
         raise RIError("execution receipt fields do not match the contract")
     return content
 

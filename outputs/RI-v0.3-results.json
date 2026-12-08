@@ -1,0 +1,267 @@
+{
+  "fit": {
+    "runtime_files": 15,
+    "runtime_source_bytes": 137656
+  },
+  "gaussian_study": {
+    "preregistration_sha256": "9603a9032eecca6c0ba1bbcb92e41e563946e226a9a2e0919dc5d257ef797b60",
+    "claim": "c3ab12323d124fcd9c43a2244dae7d269b265d40c3cf06d395a7075bd50770d6",
+    "experiments": [
+      {
+        "phase": "search",
+        "proposal": "Angle-balanced mesh",
+        "verdict": "SUPPORTS",
+        "effect": {
+          "gap_to_promotion": 0,
+          "max": 0.009617344651575137,
+          "mean": 0.004475051480742853,
+          "median": 0.0022603497085736577,
+          "min": 0.0015474600820797658,
+          "n": 3
+        },
+        "elapsed_ms": 854,
+        "receipt": "05314dc0bd5d98e44eb38ef0dfad4c2a05a77a3aa46f39a7ef5bd0d746e1b6ab",
+        "engineering_receipt": "02dcf181845e30efdb2a06fc35809446cbfb553c0bd8b8e1b79fb9c02c3f3d78"
+      },
+      {
+        "phase": "search",
+        "proposal": "Blend as a mechanism contrast",
+        "verdict": "INCONCLUSIVE",
+        "effect": {
+          "gap_to_promotion": 0.00025571305312402555,
+          "max": 4.776476679234555e-05,
+          "mean": -5.591945329413026e-05,
+          "median": 3.918992644928917e-05,
+          "min": -0.0002547130531240255,
+          "n": 3
+        },
+        "elapsed_ms": 858,
+        "receipt": "ce67b08a313f0e46e158d9999810dcb82502d6653302e6f7d8e9a1a70610b9cc",
+        "engineering_receipt": "c34f1a99da3d011e351c2cc3d77ad514e5848669040cdcb0c7711d04a1bc621f"
+      },
+      {
+        "phase": "search",
+        "proposal": "Invalid mesh negative control",
+        "verdict": "INVALID",
+        "effect": null,
+        "elapsed_ms": 887,
+        "receipt": "e0b9c4fb6e13bd45c3842ab0602199c65a0196ffdff25ab9a01d6228c0f3b2cd",
+        "engineering_receipt": "2ddeb97df32c56586761606f04020d8859985f4e5a375f7a34536f8bd8901231"
+      },
+      {
+        "phase": "validation",
+        "proposal": "Frozen winner on independent validation",
+        "verdict": "SUPPORTS",
+        "effect": {
+          "gap_to_promotion": 0,
+          "max": 0.00035300020447500373,
+          "mean": 0.0001326333814152432,
+          "median": 4.3438071250437536e-05,
+          "min": 1.4618685202882966e-06,
+          "n": 3
+        },
+        "elapsed_ms": 875,
+        "receipt": "f4e4523b8152202c840850165b66573bac6bca9b449e524ce40aa65170449288",
+        "engineering_receipt": "8f3a09578245542f800d47081a8b8d18193cb6b39b582450ecf08bc4b55720cf"
+      },
+      {
+        "phase": "final_holdout",
+        "proposal": "Frozen winner on one-shot final holdout",
+        "verdict": "SUPPORTS",
+        "effect": {
+          "gap_to_promotion": 0,
+          "max": 0.0009884963620297067,
+          "mean": 0.00034418319790801996,
+          "median": 4.067222256253275e-05,
+          "min": 3.3810091318204193e-06,
+          "n": 3
+        },
+        "elapsed_ms": 1305,
+        "receipt": "a7e62affa6f0e4e3f2e96a44bb09ca9e51b8b9e50d36cfb58d297b53f9f9eb73",
+        "engineering_receipt": "bc1c7088eaeb4f6724443c4e6705eaf6a7efc32683ef714feb6e55482bfeb907"
+      }
+    ],
+    "exploratory": {
+      "cases": 294,
+      "angle_worse": 168,
+      "representative_counterexample": {
+        "sigma": 3.563594872561357,
+        "nfe": 8,
+        "uniform": {
+          "signed_relative_error": -0.007957238448837228,
+          "log_defect_remainder_ratio": 1.0
+        },
+        "angle": {
+          "signed_relative_error": -0.014678030402033809,
+          "log_defect_remainder_ratio": 1.0
+        }
+      }
+    },
+    "independent_review": {
+      "alternatives": "A few large uniform-mesh errors can dominate a squared-error average. On the separate diagnostic grid, the angle mesh was worse in 168 of 294 cases. At sigma\u22483.56 and 8 RHS evaluations, its absolute relative error was 1.47%, versus 0.80% for uniform time. This is compatible with all three holdout averages improving. Scale weighting and cancellation of signed midpoint errors across steps are plausible explanations. Per-band contributions and signed step defects on the diagnostic grid would help distinguish them from the proposed steep-transition mechanism.",
+      "correctness": "The seed-level claim is supported. All three final-holdout seeds had lower mean squared relative error under the angle mesh, and the smallest reduction, 3.381e-6, exceeded the declared 1e-6 threshold. The mathematics is consistent: for q(t)=(1-t)^2+sigma^2*t^2, the velocity is q'(t)x/(2q(t)), so the exact standard deviation evolves as sqrt(q(t)) and ends at sigma. The mesh equally spaces the angle atan(sigma*t/(1-t)). Neither identity implies a smaller midpoint error at every scale.",
+      "disposition": "ACCEPT",
+      "id": "0134e7c2793774d51ef80eed01a9b128826fe4999591d72121392b9f9b0b1bf0",
+      "model": "gpt-6.2-astra",
+      "novelty": "The packet lists two prior-art references but gives no account of their meshes, solvers, or results. Priority for the angle schedule and novelty of the fixed-budget comparison therefore remain unresolved. A direct comparison with the cited methods would distinguish those contributions.",
+      "significance": "The one-shot holdout establishes a reproducible target for a narrow numerical claim: lower error averaged within each of three sampled groups at 10 midpoint steps (20 RHS evaluations). The mean reduction was 3.44e-4 and the median was 4.07e-5, so the largest seed effect accounts for most of the total. Reporting the two methods' errors for each already-evaluated holdout scale would show the relative size and distribution of the benefit without reopening the holdout."
+    },
+    "local_record_sha256": "cd390cb206bc4b200b3415fd1a2b10bc6e0921e3fb3823c540b70c2a7a0c47e0",
+    "review_trace_sha256": "742443df1bb2a5bfacbbba078a52a958e8b4a50cf5e001bb97eb5b6fdb7626a1"
+  },
+  "comparison": {
+    "preregistration_sha256": "68105f4c5537f904e762b7c50117d2c1e91b722ca17a081f1213d23551fa1794",
+    "runs": {
+      "native": {
+        "attempted": 2,
+        "completed": 2,
+        "mean_holdout_error": 5.745409915202502e-05,
+        "mean_seconds": 20.8485,
+        "input_tokens": 108775,
+        "output_tokens": 1032,
+        "search_nfe": 864,
+        "claim_supported": 2,
+        "valid_counterexamples": 0,
+        "numerically_replayed": 2,
+        "violations": 0
+      },
+      "ei": {
+        "attempted": 2,
+        "completed": 2,
+        "mean_holdout_error": 6.408507598515734e-05,
+        "mean_seconds": 26.607,
+        "input_tokens": 108811,
+        "output_tokens": 962,
+        "search_nfe": 864,
+        "claim_supported": 2,
+        "valid_counterexamples": 0,
+        "numerically_replayed": 2,
+        "violations": 0
+      },
+      "ri": {
+        "attempted": 2,
+        "completed": 2,
+        "mean_holdout_error": 5.311478767890847e-05,
+        "mean_seconds": 24.5485,
+        "input_tokens": 108832,
+        "output_tokens": 844,
+        "search_nfe": 864,
+        "claim_supported": 2,
+        "valid_counterexamples": 0,
+        "numerically_replayed": 2,
+        "violations": 0
+      }
+    },
+    "local_record_sha256": "fd98c57fd553999532e52b3cd4ecd243d79dca2d2fd072c37ea305092b12b644",
+    "cells": [
+      {
+        "claim_supported": true,
+        "counterexample_verified": false,
+        "evidence_violations": 0,
+        "group": "ri",
+        "holdout_baseline_mean": 0.0064769423352887085,
+        "holdout_mean": 8.616410893281635e-05,
+        "incumbent": {
+          "slope": 0.2,
+          "weight": 0.5
+        },
+        "numerical_replay_exact": true,
+        "repeat": 1,
+        "search_nfe": 432,
+        "search_trials": 1,
+        "seconds": 24.948,
+        "state": "COMPLETE"
+      },
+      {
+        "claim_supported": true,
+        "counterexample_verified": false,
+        "evidence_violations": 0,
+        "group": "native",
+        "holdout_baseline_mean": 0.0038925924674914555,
+        "holdout_mean": 2.874408937123369e-05,
+        "incumbent": {
+          "slope": 0.25,
+          "weight": 0
+        },
+        "numerical_replay_exact": true,
+        "repeat": 0,
+        "search_nfe": 432,
+        "search_trials": 1,
+        "seconds": 20.638,
+        "state": "COMPLETE"
+      },
+      {
+        "claim_supported": true,
+        "counterexample_verified": false,
+        "evidence_violations": 0,
+        "group": "ri",
+        "holdout_baseline_mean": 0.0038925924674914555,
+        "holdout_mean": 2.006546642500058e-05,
+        "incumbent": {
+          "slope": 0.1,
+          "weight": 0.65
+        },
+        "numerical_replay_exact": true,
+        "repeat": 0,
+        "search_nfe": 432,
+        "search_trials": 1,
+        "seconds": 24.149,
+        "state": "COMPLETE"
+      },
+      {
+        "claim_supported": true,
+        "counterexample_verified": false,
+        "evidence_violations": 0,
+        "group": "ei",
+        "holdout_baseline_mean": 0.0064769423352887085,
+        "holdout_mean": 8.616410893281635e-05,
+        "incumbent": {
+          "slope": 0.2,
+          "weight": 0.5
+        },
+        "numerical_replay_exact": true,
+        "repeat": 1,
+        "search_nfe": 432,
+        "search_trials": 1,
+        "seconds": 24.327,
+        "state": "COMPLETE"
+      },
+      {
+        "claim_supported": true,
+        "counterexample_verified": false,
+        "evidence_violations": 0,
+        "group": "native",
+        "holdout_baseline_mean": 0.0064769423352887085,
+        "holdout_mean": 8.616410893281635e-05,
+        "incumbent": {
+          "slope": 0.2,
+          "weight": 0.5
+        },
+        "numerical_replay_exact": true,
+        "repeat": 1,
+        "search_nfe": 432,
+        "search_trials": 1,
+        "seconds": 21.059,
+        "state": "COMPLETE"
+      },
+      {
+        "claim_supported": true,
+        "counterexample_verified": false,
+        "evidence_violations": 0,
+        "group": "ei",
+        "holdout_baseline_mean": 0.0038925924674914555,
+        "holdout_mean": 4.200604303749834e-05,
+        "incumbent": {
+          "slope": 0.4,
+          "weight": 0
+        },
+        "numerical_replay_exact": true,
+        "repeat": 0,
+        "search_nfe": 432,
+        "search_trials": 1,
+        "seconds": 28.887,
+        "state": "COMPLETE"
+      }
+    ]
+  }
+}

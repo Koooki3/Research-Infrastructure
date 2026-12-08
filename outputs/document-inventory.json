@@ -24,8 +24,8 @@
     },
     {
       "path": "README.md",
-      "bytes": 1577,
-      "sha256": "457b8ca7583800d5a01ad9bb454720e1b1d8767288a5616f5f67cfe1a61a27e8"
+      "bytes": 1970,
+      "sha256": "2211e1d7e51c3b173d6811f388d116fa25c078be1a2dac418ff8b4e52ec04381"
     },
     {
       "path": "LICENSE",
@@ -34,8 +34,8 @@
     },
     {
       "path": ".gitattributes",
-      "bytes": 128,
-      "sha256": "8a1e6364c85ba1489f54957dcaea2346a9ef4d102a43c072d7e8f9c80731d911"
+      "bytes": 131,
+      "sha256": "1b0314c4631461c83437bf7ef8a0301e364c81f6d5e6ddc903a709517e43afb6"
     },
     {
       "path": ".ewk.json",
@@ -49,13 +49,13 @@
     },
     {
       "path": ".github/workflows/verify.yml",
-      "bytes": 1164,
-      "sha256": "d9d2c202315ad5629a4fc6dcac58836fe3a0333c477b9433debd52d5332557af"
+      "bytes": 1196,
+      "sha256": "1cd05e27c0da13521850a2458c595305de9f572aaa08f0d706cbaa8f8ad61de3"
     },
     {
       "path": "pyproject.toml",
-      "bytes": 507,
-      "sha256": "d7c20a158c256f03f7633e721eaf6ad2e71489232c4bc2bfd2ce79c48343521c"
+      "bytes": 533,
+      "sha256": "abdd8c7e6331d16c0e737fe297490b9ff809b3d13aa964e7996b9ccf50a06817"
     },
     {
       "path": "outputs/RI-ablation-preregistration.json",
@@ -79,27 +79,47 @@
     },
     {
       "path": "outputs/RI-v0.2-design.md",
-      "bytes": 4793,
-      "sha256": "a81ee8ef2a22f4d79d8c77c334416bdfd2c0ce95623b9c61735de4be93cc9787"
+      "bytes": 4820,
+      "sha256": "6958474b55489138d6d1ffb97ce9e96e14ffd86a187add0e1b4d88d370bf166d"
     },
     {
       "path": "outputs/RI-v0.2-native-results.json",
-      "bytes": 12332,
-      "sha256": "e77c923f51b810a133be9de1174352495c76a67d190a3cd59137354920131cdb"
+      "bytes": 12752,
+      "sha256": "4e676b12575d5815f69c9c6723410a4c2d69d6cc0b50a91bce822a81ae06672b"
     },
     {
       "path": "outputs/RI-v0.2-native-study.json",
-      "bytes": 1603,
-      "sha256": "77351d6d3df7076eddb9a8e6a48bdb04daa1fcc11be4b7a83448a6516c85e45b"
+      "bytes": 1623,
+      "sha256": "3c894660f894bac6a725c5f879a8896663b08edaf202516efc7b46609725afb4"
     },
     {
       "path": "outputs/RI-v0.2-validation.md",
-      "bytes": 5124,
-      "sha256": "7f193eca886caf00e3633ff1684cc6c9cbc369ab8cdddada1713264aec166876"
+      "bytes": 5165,
+      "sha256": "1cf1c85ffbf9f717b46a444b9a06e308f5c89a1d27c5b968f7bc4445d0c58e0d"
+    },
+    {
+      "path": "outputs/RI-v0.3-comparison-protocol.json",
+      "bytes": 1640,
+      "sha256": "68105f4c5537f904e762b7c50117d2c1e91b722ca17a081f1213d23551fa1794"
+    },
+    {
+      "path": "outputs/RI-v0.3-flow-protocol.json",
+      "bytes": 1990,
+      "sha256": "9603a9032eecca6c0ba1bbcb92e41e563946e226a9a2e0919dc5d257ef797b60"
+    },
+    {
+      "path": "outputs/RI-v0.3-results.json",
+      "bytes": 10190,
+      "sha256": "8e151660a206a01d92ced3f9d8a708f4b2c4207d03a1b2c3278468df7173c13b"
+    },
+    {
+      "path": "outputs/RI-v0.3-validation.md",
+      "bytes": 8026,
+      "sha256": "ebfbf44526bd541f0434e00b8275006374155305ca3f679599b056bc89106f73"
     },
     {
       "path": "outputs/document-inventory.json",
-      "bytes": 2909
+      "bytes": 3581
     }
   ]
 }

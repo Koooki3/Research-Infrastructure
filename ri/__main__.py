@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 from . import __version__
-from .campaign import Campaigns, Sensitivity
+from .campaign import Campaigns, DataPurpose, Sensitivity
 from .campaign_runner import execute, recover
 from .contracts import Protocol, RIError, from_json, read_artifact
 from .engineering import check_candidate, create_workspace, resolve_capability
@@ -43,18 +43,37 @@ def parser() -> argparse.ArgumentParser:
     campaign_commands = campaign.add_subparsers(dest="operation", required=True)
     key = campaign_commands.add_parser("create-key", help="create an operator execution key")
     key.add_argument("path", type=Path)
+    grant = campaign_commands.add_parser("authorize", help="create a shared operator-owned research budget")
+    grant.add_argument("--key", type=Path, required=True)
+    grant.add_argument("--budget-ms", type=int, required=True)
+    grant.add_argument("--deadline", type=int, required=True)
+    grant.add_argument("--purpose", required=True)
+    extend = campaign_commands.add_parser("extend-grant", help="append an operator-authorized budget amendment")
+    extend.add_argument("grant")
+    extend.add_argument("--key", type=Path, required=True)
+    extend.add_argument("--budget-ms", type=int, required=True)
+    extend.add_argument("--deadline", type=int, required=True)
+    extend.add_argument("--reason", required=True)
     create = campaign_commands.add_parser("create", help="freeze a campaign evaluation contract")
     create.add_argument("hypothesis")
-    for name in ("protocol", "evaluator", "dataset", "initial", "key"):
+    for name in ("protocol", "evaluator", "dataset", "key"):
         create.add_argument(f"--{name}", type=Path, required=True)
+    create.add_argument("--initial", type=Path)
     create.add_argument("--budget-ms", type=int, required=True)
     create.add_argument("--deadline", type=int, required=True, help="Unix UTC deadline in seconds")
     create.add_argument("--parent")
+    create.add_argument("--grant", help="share a research grant across hypotheses")
+    create.add_argument("--data-purpose", choices=list(DataPurpose), default=DataPurpose.SEARCH)
+    create.add_argument("--git-repository", type=Path)
+    create.add_argument("--git-base", help="exact operator-approved Git base")
+    create.add_argument("--git-path", help="single approved Python blob in the Git base")
     create.add_argument("--reason", default="initial campaign")
     create.add_argument("--sensitivity", choices=list(Sensitivity), default=Sensitivity.PRIVATE)
     propose = campaign_commands.add_parser("propose", help="register an edit to the incumbent JSON configuration")
     propose.add_argument("campaign")
     propose.add_argument("--expected", required=True, help="incumbent digest returned by status")
+    propose.add_argument("--expected-revision", type=int, help="incumbent sequence returned by status")
+    propose.add_argument("--sensitivity", choices=list(Sensitivity))
     propose.add_argument("--candidate", type=Path, required=True)
     propose.add_argument("--rationale", required=True)
     status = campaign_commands.add_parser("status", help="show remaining budget and run history")
@@ -78,6 +97,11 @@ def parser() -> argparse.ArgumentParser:
     receipt.add_argument("trial")
     receipt.add_argument("run")
     receipt.add_argument("--key", type=Path, required=True)
+    feedback = campaign_commands.add_parser("feedback", help="derive a bounded summary from verified observations")
+    feedback.add_argument("trial")
+    feedback.add_argument("run")
+    feedback.add_argument("--key", type=Path, required=True)
+    feedback.add_argument("--public", action="store_true")
     engineering = sub.add_parser("engineering", help="run native EI checks for a candidate")
     operations = engineering.add_subparsers(dest="operation", required=True)
     stage = operations.add_parser("worktree", help="create a detached configuration worktree")
@@ -91,13 +115,29 @@ def parser() -> argparse.ArgumentParser:
     bind.add_argument("--ewk", type=Path, required=True)
     bind.add_argument("--evidence", type=Path, required=True)
     bind.add_argument("--expected", required=True)
+    bind.add_argument("--expected-revision", type=int)
     bind.add_argument("--rationale", required=True)
     bind.add_argument("--reuse-evidence", action="store_true")
+    git_bind = operations.add_parser("git-submit", help="validate a clean candidate Git worktree using pinned EI")
+    git_bind.add_argument("campaign")
+    git_bind.add_argument("workspace", type=Path)
+    for field in ("base", "revision", "path", "expected", "rationale"):
+        git_bind.add_argument(f"--{field}", required=True)
+    for field in ("ewk", "evidence", "key"):
+        git_bind.add_argument(f"--{field}", type=Path, required=True)
+    git_bind.add_argument("--expected-revision", type=int, required=True)
     resolve = operations.add_parser("resolve", help="ask the installed EI local capability resolver")
     resolve.add_argument("--setup", type=Path, required=True)
     resolve.add_argument("--state", type=Path, required=True)
     resolve.add_argument("--agent", choices=("codex", "claude", "opencode", "antigravity"), required=True)
     resolve.add_argument("--need", required=True)
+    discovery = sub.add_parser("discovery", help="inspect plans, assessed results and reviews")
+    research = discovery.add_subparsers(dest="operation", required=True)
+    records = research.add_parser("records", help="show evidence-linked records for a research question")
+    records.add_argument("question")
+    next_step = research.add_parser("next", help="rank affordable pending experiments")
+    next_step.add_argument("question")
+    next_step.add_argument("--remaining-ms", type=int, required=True)
     return root
 
 
@@ -135,6 +175,13 @@ def dispatch(args: argparse.Namespace) -> object:
             return dispatch_campaign(campaigns, args)
         case "engineering":
             return dispatch_engineering(Campaigns(ledger), args)
+        case "discovery":
+            from .discovery import Discovery
+
+            research = Discovery(ledger)
+            if args.operation == "records":
+                return research.records(args.question)
+            return research.next_plan(args.question, args.remaining_ms)
         case _:
             raise RIError("unknown command")
 
@@ -148,14 +195,31 @@ def dispatch_campaign(campaigns: Campaigns, args: argparse.Namespace) -> object:
                 stream.write(secrets.token_bytes(32))
             return {"created": True}
         case "create":
+            from .git_candidate import snapshot
+
+            flags = (args.git_repository, args.git_base, args.git_path)
+            if any(flags) and not all(flags):
+                raise RIError("Git campaign requires repository, base and allowed path")
+            if bool(args.initial) == all(flags):
+                raise RIError("supply one initial configuration or a complete Git base")
+            initial = (snapshot(args.git_repository, args.git_base, args.git_base, args.git_path)
+                       if all(flags) else read_artifact(args.initial))
             return {"id": campaigns.create(
                 args.hypothesis, Protocol.parse(from_json(read_artifact(args.protocol))),
                 evaluator=read_artifact(args.evaluator), dataset=read_artifact(args.dataset),
-                initial=read_artifact(args.initial), key=read_artifact(args.key), budget_ms=args.budget_ms,
-                deadline=args.deadline, sensitivity=args.sensitivity, parent=args.parent, reason=args.reason)}
+                initial=initial, key=read_artifact(args.key), budget_ms=args.budget_ms,
+                deadline=args.deadline, sensitivity=args.sensitivity, parent=args.parent, reason=args.reason,
+                grant=args.grant, data_purpose=args.data_purpose, git_candidate=all(flags))}
+        case "authorize":
+            return {"id": campaigns.authorize(read_artifact(args.key), budget_ms=args.budget_ms,
+                                              deadline=args.deadline, purpose=args.purpose)}
+        case "extend-grant":
+            return {"id": campaigns.extend_grant(args.grant, read_artifact(args.key), budget_ms=args.budget_ms,
+                                                 deadline=args.deadline, reason=args.reason)}
         case "propose":
             return {"id": campaigns.propose(args.campaign, read_artifact(args.candidate), args.rationale,
-                                             expected=args.expected)}
+                                             expected=args.expected, expected_revision=args.expected_revision,
+                                             sensitivity=args.sensitivity)}
         case "status":
             return campaigns.status(args.campaign)
         case "brief":
@@ -170,6 +234,8 @@ def dispatch_campaign(campaigns: Campaigns, args: argparse.Namespace) -> object:
             return recover(campaigns, args.run, read_artifact(args.key))
         case "evidence":
             return campaigns.evidence(args.trial, args.run, read_artifact(args.key))
+        case "feedback":
+            return campaigns.research_feedback(args.trial, args.run, read_artifact(args.key), public=args.public)
         case _:
             raise RIError("unknown campaign operation")
 
@@ -186,10 +252,20 @@ def dispatch_engineering(campaigns: Campaigns, args: argparse.Namespace) -> obje
                                         record=not args.reuse_evidence)
             receipt = read_artifact(args.evidence)
             trial = campaigns.propose(args.campaign, candidate, args.rationale,
-                                      expected=args.expected, engineering=receipt)
+                                      expected=args.expected, engineering=receipt,
+                                      expected_revision=args.expected_revision)
             return {"id": trial, "engineering_receipt_sha256": digest(receipt)}
         case "resolve":
             return resolve_capability(args.setup, args.state, args.agent, args.need)
+        case "git-submit":
+            from .git_candidate import engineering_check
+
+            campaigns.initialize()
+            candidate, evidence = engineering_check(args.workspace, args.base, args.revision, args.path,
+                                                    args.ewk, args.evidence)
+            return {"id": campaigns.propose(args.campaign, candidate, args.rationale, expected=args.expected,
+                                             expected_revision=args.expected_revision, engineering=evidence,
+                                             operator_key=read_artifact(args.key))}
         case _:
             raise RIError("unknown engineering operation")
 

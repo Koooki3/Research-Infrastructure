@@ -1,0 +1,18 @@
+{
+  "question": "Does RI improve scientific evidence from a real two-round time-mesh research task at a matched budget?",
+  "groups": ["native", "ei", "ri"],
+  "model": "gpt-6.2-sol",
+  "repeats": 2,
+  "rounds": 2,
+  "deadline_seconds_per_model_round": 75,
+  "search_seeds": [[11, 41, 67], [23, 59, 83]],
+  "holdout_seeds": [[313, 353, 401], [397, 439, 487]],
+  "policies": {
+    "native": "Plain file proposal and the trusted numerical evaluator.",
+    "ei": "Native plus a real pinned EWK guard in a detached candidate worktree.",
+    "ri": "EI plus a real RI Campaign with verified run receipts, shared budget, and structured follow-up feedback."
+  },
+  "frozen_budget": "Two model calls and at most two search candidates per cell. Three paired seeds at fixed 12 NFE per candidate. One replay of the chosen candidate and one final held-out test. A solver may only return schema-constrained weight and slope; no code or data access from submissions.",
+  "scoring": "Lower terminal relative squared error on independently frozen final seeds; verify any submitted counterexample directly against uniform at the same NFE; score the final scientific claim only within the declared tested scope. Record schema violations, effective evidence outputs, replay agreement, wall time, actual model usage and evaluation workload. Hosted model output length is controlled by a common prompt and deadline rather than invoiced token caps.",
+  "limits": "Two matched repeats support descriptive comparisons. No inference about deployment on arbitrary models or private research. Keep raw logs local. Incomplete sessions are missing, never successful."
+}

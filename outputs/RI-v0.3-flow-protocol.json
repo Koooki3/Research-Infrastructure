@@ -1,0 +1,16 @@
+{
+  "question": "At a fixed midpoint NFE, does a variance-angle mesh improve exact Gaussian flow matching across scales?",
+  "fields": "X_t=(1-t)X_0+tX_1, independent centered Gaussians, target standard deviation sigma; velocity=(t*sigma^2-(1-t))*x/((1-t)^2+t^2*sigma^2)",
+  "endpoint_oracle": "The terminal standard deviation is sigma. The independent evaluator measures mean squared relative error in terminal standard deviation. Candidates supply time meshes only; the trusted midpoint integrator accounts for exactly two RHS evaluations per interval.",
+  "hypotheses": [
+    "Angle-balanced spacing helps on widely separated variances by redistributing steps toward the steep transition.",
+    "The gain is conditional on scale; a mixed grid can be preferable for nearly isotropic targets or very coarse integration."
+  ],
+  "search": {"seeds": [17, 29, 43], "bands": [[0.06, 0.22], [0.8, 1.25], [4.5, 14]], "per_band": 2, "steps": 6},
+  "validation": {"seeds": [103, 137, 199], "bands": [[0.08, 0.35], [0.7, 1.5], [3.5, 12]], "per_band": 2, "steps": 8},
+  "final_holdout": {"seeds": [283, 307, 389], "bands": [[0.05, 0.4], [0.75, 1.3], [4, 16]], "per_band": 2, "steps": 10},
+  "candidate_rule": "Compare uniform time to angle-balanced spacing. If the angle schedule promotes, probe a uniform-angle blend as an adaptive follow-up; otherwise probe the blend directly as an alternative. Always log an invalid mesh control. Freeze the selected search implementation before validation.",
+  "threshold": "Require every paired seed to lower mean squared relative error by at least 0.000001. Run final holdout once only if independent validation meets the declared threshold.",
+  "budget": {"grant_ms": 50000, "campaign_ms": 30000, "attempt_seconds": 6, "max_search_attempts_per_trial": 1},
+  "interpretation": "Restriction to exact, scalar Gaussian fields, the specified bands and explicit midpoint. No claim about learned velocity fields, image sample quality, or global mesh optimality."
+}

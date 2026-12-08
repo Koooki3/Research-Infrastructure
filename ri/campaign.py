@@ -40,6 +40,29 @@ SCHEMA = {
         receipt TEXT NOT NULL REFERENCES artifacts, PRIMARY KEY (trial, receipt))""",
     "campaign_late_receipts": """(run TEXT PRIMARY KEY REFERENCES campaign_runs,
         receipt TEXT NOT NULL REFERENCES artifacts, observed_ms INTEGER NOT NULL)""",
+    "research_grants": """(id TEXT PRIMARY KEY, authority TEXT NOT NULL, budget_ms INTEGER NOT NULL,
+        deadline INTEGER NOT NULL, purpose TEXT NOT NULL)""",
+    "research_grant_amendments": """(id TEXT PRIMARY KEY, grant_id TEXT NOT NULL REFERENCES research_grants,
+        budget_ms INTEGER NOT NULL, deadline INTEGER NOT NULL, reason TEXT NOT NULL)""",
+    "hypothesis_grants": """(hypothesis TEXT PRIMARY KEY REFERENCES hypotheses,
+        grant_id TEXT NOT NULL REFERENCES research_grants)""",
+    "proposal_revisions": """(trial TEXT PRIMARY KEY REFERENCES campaign_proposals,
+        sequence INTEGER NOT NULL CHECK(sequence>=0))""",
+    "campaign_data_purposes": """(campaign TEXT PRIMARY KEY REFERENCES campaigns,
+        purpose TEXT NOT NULL CHECK(purpose IN ('SEARCH','VALIDATION','FINAL_HOLDOUT')))""",
+    "grant_data_roles": """(grant_id TEXT NOT NULL REFERENCES research_grants,
+        dataset TEXT NOT NULL REFERENCES artifacts, purpose TEXT NOT NULL,
+        PRIMARY KEY(grant_id, dataset))""",
+    "grant_seed_roles": """(grant_id TEXT NOT NULL REFERENCES research_grants,
+        seed INTEGER NOT NULL, purpose TEXT NOT NULL, PRIMARY KEY(grant_id, seed))""",
+    "artifact_sensitivity": """(artifact TEXT NOT NULL REFERENCES artifacts,
+        rank INTEGER NOT NULL CHECK(rank BETWEEN 0 AND 3), PRIMARY KEY(artifact, rank))""",
+    "campaign_run_times": """(run TEXT PRIMARY KEY REFERENCES campaign_runs,
+        settled_at REAL NOT NULL, promotion_recorded_at REAL)""",
+    "campaign_git_policies": """(campaign TEXT PRIMARY KEY REFERENCES campaigns,
+        base TEXT NOT NULL, path TEXT NOT NULL, provider TEXT NOT NULL)""",
+    "git_candidate_approvals": """(trial TEXT PRIMARY KEY REFERENCES campaign_proposals,
+        receipt TEXT NOT NULL REFERENCES artifacts, signature TEXT NOT NULL)""",
 }
 
 
@@ -48,6 +71,12 @@ class Sensitivity(StrEnum):
     PRIVATE = "PRIVATE"
     RESTRICTED = "RESTRICTED"
     SECRET = "SECRET"
+
+
+class DataPurpose(StrEnum):
+    SEARCH = "SEARCH"
+    VALIDATION = "VALIDATION"
+    FINAL_HOLDOUT = "FINAL_HOLDOUT"
 
 
 @dataclass(frozen=True)
@@ -64,6 +93,7 @@ class RunInputs:
     protocol: Protocol
     hashes: dict[str, str]
     artifacts: dict[str, bytes]
+    git_provider: dict[str, str] | None = None
 
 
 class Campaigns:
@@ -80,10 +110,95 @@ class Campaigns:
                                    BEGIN SELECT RAISE(ABORT, 'append-only campaign record'); END""")
             db.execute("CREATE INDEX IF NOT EXISTS campaign_proposal_campaign ON campaign_proposals(campaign)")
 
+    def authorize(self, key: bytes, *, budget_ms: int, deadline: int, purpose: str) -> str:
+        """Create an operator-owned resource account; proposals never carry this credential."""
+        self.initialize()
+        with self.ledger.transaction() as db:
+            return self._authorize(db, validate_key(key), integer(budget_ms, 1, 86_400_000),
+                                   integer(deadline, 1, 2**53 - 1), required(purpose))
+
+    def _authorize(self, db: sqlite3.Connection, authority: str, budget: int, deadline: int,
+                   purpose: str) -> str:
+        terms = (authority, budget, deadline, purpose)
+        if deadline <= self.ledger.clock():
+            raise RIError("research grant deadline must be in the future")
+        grant = identity(["research-grant-v1", *terms])
+        db.execute("INSERT INTO research_grants VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
+                   (grant, *terms))
+        return grant
+
+    def extend_grant(self, grant: str, key: bytes, *, budget_ms: int, deadline: int, reason: str) -> str:
+        self.initialize()
+        limit = integer(budget_ms, 1, 86_400_000)
+        deadline = integer(deadline, 1, 2**53 - 1)
+        reason = required(reason)
+        event = identity(["grant-amendment-v1", grant, limit, deadline, reason])
+        with self.ledger.transaction() as db:
+            source = db.execute("SELECT * FROM research_grants WHERE id=?", (grant,)).fetchone()
+            if source is None:
+                raise RIError("unknown research grant")
+            if not hmac.compare_digest(source["authority"], validate_key(key)):
+                raise RIError("incorrect research authority")
+            if db.execute("SELECT 1 FROM research_grant_amendments WHERE id=?", (event,)).fetchone():
+                return event
+            terms = self._grant_terms(db, source)
+            if (limit < terms["budget_ms"] or deadline < terms["deadline"] or deadline <= self.ledger.clock()
+                    or (limit, deadline) == (terms["budget_ms"], terms["deadline"])):
+                raise RIError("grant amendment must explicitly increase the ceiling or extend the deadline")
+            db.execute("INSERT INTO research_grant_amendments VALUES (?, ?, ?, ?, ?)",
+                       (event, grant, limit, deadline, reason))
+        return event
+
+    def _attach_grant(self, db: sqlite3.Connection, hypothesis: str, authority: str,
+                      limit: int, deadline: int, grant_id: str | None) -> None:
+        linked = self._grant(db, hypothesis)
+        if linked is not None:
+            if grant_id is not None and grant_id != linked["id"]:
+                raise RIError("hypothesis already has a frozen research grant")
+            grant = linked
+        else:
+            if grant_id is None:
+                # Existing trials and revisions join the same account, including historical charges.
+                historical = db.execute("SELECT authority, budget_ms, deadline FROM campaigns "
+                                        "WHERE hypothesis=? ORDER BY rowid LIMIT 1", (hypothesis,)).fetchone()
+                if historical is not None:
+                    if not hmac.compare_digest(authority, historical["authority"]):
+                        raise RIError("incorrect original research authority")
+                    limit, deadline = historical["budget_ms"], historical["deadline"]
+                grant_id = self._authorize(db, authority, limit, deadline, f"implicit:{hypothesis}")
+            grant = db.execute("SELECT * FROM research_grants WHERE id=?", (grant_id,)).fetchone()
+            if grant is None:
+                raise RIError("unknown research grant")
+            db.execute("INSERT INTO hypothesis_grants VALUES (?, ?)", (hypothesis, grant_id))
+            for previous in db.execute("SELECT id, dataset, protocol FROM campaigns WHERE hypothesis=?", (hypothesis,)):
+                self._bind_data_role(db, grant_id, previous["dataset"], self._data_purpose(db, previous["id"]),
+                                     Protocol.parse(from_json(previous["protocol"])).seeds)
+        if not hmac.compare_digest(grant["authority"], authority):
+            raise RIError("incorrect research authority")
+
+    @staticmethod
+    def _grant(db: sqlite3.Connection, hypothesis: str) -> dict[str, Any] | None:
+        if not has_table(db, "hypothesis_grants"):
+            return None
+        row = db.execute("SELECT g.* FROM research_grants g JOIN hypothesis_grants h "
+                         "ON h.grant_id=g.id WHERE h.hypothesis=?", (hypothesis,)).fetchone()
+        return None if row is None else Campaigns._grant_terms(db, row)
+
+    @staticmethod
+    def _grant_terms(db: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
+        terms = dict(row)
+        if has_table(db, "research_grant_amendments"):
+            latest = db.execute("SELECT budget_ms, deadline FROM research_grant_amendments WHERE grant_id=? "
+                                "ORDER BY rowid DESC LIMIT 1", (row["id"],)).fetchone()
+            if latest is not None:
+                terms.update(dict(latest))
+        return terms
+
     def create(self, hypothesis: str, protocol: Protocol, *, evaluator: bytes, dataset: bytes,
                initial: bytes, key: bytes, budget_ms: int, deadline: int,
                sensitivity: Sensitivity = Sensitivity.PRIVATE, parent: str | None = None,
-               reason: str = "initial campaign") -> str:
+               reason: str = "initial campaign", grant: str | None = None,
+               data_purpose: DataPurpose = DataPurpose.SEARCH, git_candidate: bool = False) -> str:
         self.initialize()
         protocol = Protocol.parse(asdict(protocol))
         initial = validate_config(initial)
@@ -92,8 +207,18 @@ class Campaigns:
         deadline = integer(deadline, 1, 2**53 - 1)
         authority = validate_key(key)
         sensitivity = Sensitivity(sensitivity)
+        data_purpose = DataPurpose(data_purpose)
         reason = required(reason)
         spec = canonical(asdict(protocol))
+        git_spec = None
+        if git_candidate:
+            from .git_candidate import manifest
+            from .sandbox import provider_manifest
+
+            source = manifest(initial)
+            if source["base"] != source["commit"]:
+                raise RIError("Git campaign initial candidate must equal the approved base commit")
+            git_spec = (source["base"], source["path"], canonical(provider_manifest()))
         with self.ledger.transaction() as db:
             if db.execute("SELECT profile FROM settings").fetchone()[0] != "algorithm":
                 raise RIError("local campaign execution requires the algorithm profile")
@@ -104,8 +229,14 @@ class Campaigns:
                 self._authority(previous, key)
                 if not db.execute("SELECT 1 FROM campaign_stops WHERE campaign=?", (parent,)).fetchone():
                     raise RIError("stop the prior campaign before revising its contract")
+            self._attach_grant(db, hypothesis, authority, limit, deadline, grant)
             evaluator_id, data_id, initial_id = (self.ledger._put(db, content) for content in
                                                   (evaluator, dataset, initial))
+            grant_row = self._grant(db, hypothesis)
+            assert grant_row is not None
+            self._bind_data_role(db, grant_row["id"], data_id, data_purpose, protocol.seeds)
+            for asset in (evaluator_id, data_id, initial_id):
+                self._classify(db, asset, list(Sensitivity).index(sensitivity))
             contract = evaluator_contract()
             execution_environment = environment_id()
             protocol_id = identity(["local-campaign-protocol-v1", spec, evaluator_id, data_id, contract])
@@ -113,38 +244,74 @@ class Campaigns:
                       authority, limit, deadline, parent, reason, sensitivity, contract, execution_environment)
             campaign = identity(["campaign-v1", *fields])
             if db.execute("SELECT 1 FROM campaigns WHERE id=?", (campaign,)).fetchone():
+                if self._data_purpose(db, campaign) != data_purpose:
+                    raise RIError("campaign data purpose is frozen")
+                existing = self._git_policy(db, campaign)
+                if git_spec != (None if existing is None else tuple(existing)[1:]):
+                    raise RIError("candidate policy is frozen")
                 return campaign
             if deadline <= self.ledger.clock():
                 raise RIError("campaign deadline must be in the future")
             db.execute("INSERT INTO campaigns VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                        (campaign, *fields))
+            db.execute("INSERT INTO campaign_data_purposes VALUES (?, ?)", (campaign, data_purpose))
+            if git_spec is not None:
+                db.execute("INSERT INTO campaign_git_policies VALUES (?, ?, ?, ?)", (campaign, *git_spec))
         return campaign
 
     def propose(self, campaign: str, candidate: bytes, rationale: str, *, expected: str,
-                engineering: bytes | None = None) -> str:
+                engineering: bytes | None = None, expected_revision: int | None = None,
+                sensitivity: Sensitivity | None = None, operator_key: bytes | None = None) -> str:
         candidate = validate_config(candidate)
         with self.ledger.transaction() as db:
             row = self._get_campaign(db, campaign)
-            key = identity(["campaign-trial-v1", campaign, expected, digest(candidate)])
+            policy = self._git_policy(db, campaign)
+            if policy is not None:
+                from .git_candidate import manifest, verify_receipt_binding
+
+                if operator_key is None or engineering is None:
+                    raise RIError("Git candidate requires operator EI approval")
+                self._authority(row, operator_key)
+                candidate_manifest = manifest(candidate)
+                if (candidate_manifest["base"], candidate_manifest["path"]) != (policy["base"], policy["path"]):
+                    raise RIError("Git candidate is outside the frozen base or allowed path")
+                verify_receipt_binding(engineering, candidate_manifest)
+            baseline, sequence = self._incumbent(db, row)
+            if expected_revision is None:
+                reused = db.execute("SELECT 1 FROM campaign_promotions WHERE campaign=? AND before=?",
+                                    (campaign, expected)).fetchone()
+                if reused is not None and expected == baseline:
+                    raise RIError("expected incumbent revision is required after a repeated digest")
+                expected_revision = sequence
+            expected_revision = integer(expected_revision, 0, 2**53 - 1)
+            key = identity(["campaign-trial-v2", campaign, expected, expected_revision, digest(candidate)])
+            declared = 0 if sensitivity is None else list(Sensitivity).index(Sensitivity(sensitivity))
             if db.execute("SELECT 1 FROM campaign_proposals WHERE id=?", (key,)).fetchone():
-                self._link_engineering(db, key, engineering)
+                self._classify(db, digest(candidate), declared)
+                self._link_engineering(db, key, engineering, operator_key if policy is not None else None)
                 return key
             self._open(db, row)
-            baseline, _ = self._incumbent(db, row)
-            if expected != baseline:
+            if (expected, expected_revision) != (baseline, sequence):
                 raise RIError("proposal baseline is no longer the incumbent")
             artifact = self.ledger._put(db, candidate)
+            self._classify(db, artifact, max(declared, self._sensitivity(db, row, baseline, artifact)))
             if artifact == baseline or validate_config(self.ledger._read(db, baseline)) == candidate:
                 raise RIError("candidate must differ from the incumbent configuration")
             db.execute("INSERT INTO campaign_proposals VALUES (?, ?, ?, ?, ?)",
                        (key, campaign, baseline, artifact, required(rationale)))
-            self._link_engineering(db, key, engineering)
+            db.execute("INSERT INTO proposal_revisions VALUES (?, ?)", (key, sequence))
+            self._link_engineering(db, key, engineering, operator_key if policy is not None else None)
         return key
 
-    def _link_engineering(self, db: sqlite3.Connection, trial: str, receipt: bytes | None) -> None:
+    def _link_engineering(self, db: sqlite3.Connection, trial: str, receipt: bytes | None,
+                          key: bytes | None = None) -> None:
         if receipt is not None:
             artifact = self.ledger._put(db, receipt)
             db.execute("INSERT INTO campaign_engineering VALUES (?, ?) ON CONFLICT DO NOTHING", (trial, artifact))
+            if key is not None:
+                signature = hmac.digest(key, canonical(["git-ei-v1", trial, artifact]).encode(), "sha256").hex()
+                db.execute("INSERT INTO git_candidate_approvals VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+                           (trial, artifact, signature))
 
     def stop(self, campaign: str, key: bytes, reason: str) -> None:
         with self.ledger.transaction() as db:
@@ -161,11 +328,14 @@ class Campaigns:
     def public_brief(self, campaign: str) -> dict[str, Any]:
         with self.ledger.transaction(write=False) as db:
             row = self._get_campaign(db, campaign)
-            if row["sensitivity"] != Sensitivity.PUBLIC:
-                raise RIError("external Agent briefs require a PUBLIC campaign")
-            incumbent, _ = self._incumbent(db, row)
+            incumbent, sequence = self._incumbent(db, row)
+            self._require_public(db, row, incumbent)
+            config = from_json(self.ledger._read(db, incumbent))
+            if self._git_policy(db, campaign) is not None:
+                config = {field: config[field] for field in ("base", "commit", "tree", "path")}
             return {"campaign": campaign, "incumbent": incumbent,
-                    "candidate_configuration": from_json(self.ledger._read(db, incumbent)),
+                    "incumbent_revision": sequence,
+                    "candidate_configuration": config,
                     "frozen_protocol": row["protocol_id"]}
 
     def inputs(self, trial: str) -> RunInputs:
@@ -177,7 +347,9 @@ class Campaigns:
                       "protocol": row["protocol_id"]}
             assets = {name: self.ledger._read(db, value) for name, value in hashes.items()
                       if name != "protocol"}
-            return RunInputs(row["id"], Protocol.parse(from_json(row["protocol"])), hashes, assets)
+            policy = self._git_policy(db, row["id"])
+            return RunInputs(row["id"], Protocol.parse(from_json(row["protocol"])), hashes, assets,
+                             None if policy is None else from_json(policy["provider"]))
 
     def acquire(self, trial: str, worker: str, execution: dict[str, str], key: bytes,
                 *, reproduce: str | None = None) -> RunLease:
@@ -185,6 +357,7 @@ class Campaigns:
             proposal = self._get_trial(db, trial)
             row = self._get_campaign(db, proposal["campaign"])
             self._authority(row, key)
+            self._verify_engineering(db, row, proposal, key, execution)
             if execution.get("contract") != row["execution_contract"]:
                 raise RIError("runner implementation differs from the frozen evaluation contract")
             if reproduce is None and execution.get("environment") != row["search_environment"]:
@@ -198,6 +371,23 @@ class Campaigns:
             reserved, charged = self._budget(db, row["id"])
             if reserve > row["budget_ms"] - reserved - charged:
                 raise RIError("campaign budget exhausted")
+            grant = self._grant(db, row["hypothesis"])
+            if grant is None:
+                raise RIError("historical campaign has no research grant; open a managed revision")
+            if not hmac.compare_digest(grant["authority"], validate_key(key)):
+                raise RIError("incorrect research authority")
+            if now + spec.timeout_seconds > grant["deadline"]:
+                raise RIError("research grant deadline would be exceeded")
+            grant_reserved, grant_charged = self._grant_budget(db, grant["id"], now)
+            if reserve > grant["budget_ms"] - grant_reserved - grant_charged:
+                raise RIError("research grant budget exhausted")
+            if self._data_purpose(db, row["id"]) == DataPurpose.FINAL_HOLDOUT and (
+                reproduce is not None or db.execute("""SELECT 1 FROM campaign_runs r JOIN campaign_proposals p
+                    ON r.trial=p.id JOIN campaigns c ON p.campaign=c.id
+                    JOIN hypothesis_grants h ON h.hypothesis=c.hypothesis
+                    WHERE h.grant_id=? AND c.dataset=? LIMIT 1""", (grant["id"], row["dataset"])).fetchone()
+            ):
+                raise RIError("final holdout already attempted or requests repeated access")
             runs = db.execute("""SELECT r.*, s.disposition FROM campaign_runs r
                 LEFT JOIN campaign_settlements s ON s.run=r.id WHERE r.trial=? ORDER BY generation""",
                               (trial,)).fetchall()
@@ -210,8 +400,7 @@ class Campaigns:
             if any(run["disposition"] is None for run in runs):
                 raise RIError("trial already has a live attempt")
             if reproduce is None:
-                incumbent, _ = self._incumbent(db, row)
-                if incumbent != proposal["baseline"]:
+                if not self._matches_incumbent(db, row, proposal):
                     raise RIError("proposal baseline is no longer the incumbent")
                 attempts = [run for run in runs if run["mode"] == "search"]
                 if (len(attempts) >= min(spec.attempts, spec.budget_seconds // spec.timeout_seconds)
@@ -234,6 +423,7 @@ class Campaigns:
             if run is None or not hmac.compare_digest(lease.token, run["token"]):
                 raise RIError("unknown or fenced run lease")
             claim = open_receipt(receipt, key, row["authority"])
+            self._verify_engineering(db, row, proposal, key, from_json(run["execution"]))
             expected = {"campaign": row["id"], "trial": lease.trial, "run": lease.run,
                         "generation": lease.generation, "execution": from_json(run["execution"]),
                         "inputs": {"evaluator": row["evaluator"], "dataset": row["dataset"],
@@ -248,26 +438,32 @@ class Campaigns:
             existing = db.execute("SELECT * FROM campaign_settlements WHERE run=?", (lease.run,)).fetchone()
             if existing is not None:
                 if existing["disposition"] == "EXPIRED" and self.ledger.clock() >= run["expires"]:
-                    return self._late(db, run, receipt, elapsed)
+                    return self._late(db, row, proposal, run, receipt, elapsed)
                 if self.ledger._read(db, existing["receipt"]) != receipt:
                     raise RIError("settled run evidence cannot be replaced")
                 return dict(existing)
             if self.ledger.clock() >= run["expires"]:
                 self._reap(db, row["id"], self.ledger.clock())
-                return self._late(db, run, receipt, elapsed)
+                return self._late(db, row, proposal, run, receipt, elapsed)
             disposition = self._disposition(db, row, proposal, run, decision, elapsed, claim["observation"], key)
             charges = max(1, elapsed)
             artifact = self.ledger._put(db, receipt)
+            self._classify(db, artifact, self._sensitivity(db, row, proposal["baseline"], proposal["candidate"]))
             settled = (lease.run, charges, artifact, decision, disposition)
             db.execute("INSERT INTO campaign_settlements VALUES (?, ?, ?, ?, ?)", settled)
+            settled_at = self.ledger.clock()
+            db.execute("INSERT INTO campaign_run_times VALUES (?, ?, ?)",
+                       (lease.run, settled_at, settled_at if disposition == "PROMOTED" else None))
             return {"run": lease.run, "charged_ms": charges, "receipt": artifact,
                     "decision": decision, "disposition": disposition}
 
-    def _late(self, db: sqlite3.Connection, run: sqlite3.Row, receipt: bytes, elapsed: int) -> dict[str, Any]:
+    def _late(self, db: sqlite3.Connection, campaign: sqlite3.Row, proposal: sqlite3.Row,
+              run: sqlite3.Row, receipt: bytes, elapsed: int) -> dict[str, Any]:
         earlier = db.execute("SELECT receipt FROM campaign_late_receipts WHERE run=?", (run["id"],)).fetchone()
         if earlier is not None and self.ledger._read(db, earlier["receipt"]) != receipt:
             raise RIError("settled run evidence cannot be replaced")
         artifact = self.ledger._put(db, receipt)
+        self._classify(db, artifact, self._sensitivity(db, campaign, proposal["baseline"], proposal["candidate"]))
         db.execute("INSERT INTO campaign_late_receipts VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
                    (run["id"], artifact, elapsed))
         return {"run": run["id"], "charged_ms": max(run["reserved_ms"], elapsed), "receipt": artifact,
@@ -276,11 +472,10 @@ class Campaigns:
     def _disposition(self, db: sqlite3.Connection, row: sqlite3.Row, proposal: sqlite3.Row,
                      run: sqlite3.Row, decision: Decision, elapsed: int, observation: dict[str, Any],
                      key: bytes) -> str:
-        if decision == Decision.INVALID:
-            return "RETRYABLE" if observation["outcome"] == "timeout" else (
-                "BUDGET_OVERRUN" if elapsed > run["reserved_ms"] else "INVALID")
         if elapsed > run["reserved_ms"]:
             return "BUDGET_OVERRUN"
+        if decision == Decision.INVALID:
+            return "RETRYABLE" if observation["outcome"] == "timeout" else "INVALID"
         if run["mode"] == "reproduction":
             original = db.execute("SELECT decision, receipt FROM campaign_settlements WHERE run=?",
                                   (run["original"],)).fetchone()
@@ -289,10 +484,14 @@ class Campaigns:
             return "REPRODUCED" if matched else "DIVERGENT"
         if decision != Decision.PROMOTE:
             return "RECORDED"
-        if self._closed(db, row, self.ledger.clock()):
+        if self._data_purpose(db, row["id"]) != DataPurpose.SEARCH:
+            return "EVALUATED_ONLY"
+        now = self.ledger.clock()
+        grant = self._grant(db, row["hypothesis"])
+        if self._closed(db, row, now) or (grant is not None and now >= grant["deadline"]):
             return "CAMPAIGN_CLOSED"
         incumbent, sequence = self._incumbent(db, row)
-        if incumbent != proposal["baseline"]:
+        if not self._matches_incumbent(db, row, proposal):
             return "STALE_INCUMBENT"
         db.execute("INSERT INTO campaign_promotions VALUES (?, ?, ?, ?, ?)",
                    (row["id"], sequence + 1, run["id"], incumbent, proposal["candidate"]))
@@ -305,7 +504,16 @@ class Campaigns:
             incumbent, sequence = self._incumbent(db, row)
             reserved, charged = self._budget(db, campaign, now)
             remaining = max(0, row["budget_ms"] - charged - reserved)
-            state = ("CLOSED" if self._closed(db, row, now) else
+            grant = self._grant(db, row["hypothesis"])
+            grant_summary = None
+            if grant is not None:
+                grant_reserved, grant_charged = self._grant_budget(db, grant["id"], now)
+                grant_remaining = max(0, grant["budget_ms"] - grant_reserved - grant_charged)
+                remaining = min(remaining, grant_remaining)
+                grant_summary = {"id": grant["id"], "deadline": grant["deadline"], "budget_ms": grant["budget_ms"],
+                                 "reserved_ms": grant_reserved, "charged_ms": grant_charged,
+                                 "remaining_ms": grant_remaining}
+            state = ("CLOSED" if self._closed(db, row, now) or (grant is not None and now >= grant["deadline"]) else
                      "BUDGET_EXHAUSTED" if remaining < 1000 * from_json(row["protocol"])["timeout_seconds"]
                      else "OPEN")
             history = [dict(item) for item in db.execute("""SELECT p.id AS trial, p.baseline, p.candidate,
@@ -325,8 +533,11 @@ class Campaigns:
             return {"campaign": campaign, "frozen_protocol": row["protocol_id"], "state": state,
                     "incumbent": incumbent, "sequence": sequence, "sensitivity": row["sensitivity"],
                     "decision_layer": "TRIAL_RULE_ONLY", "search_environment": row["search_environment"],
+                    "reproduction_policy": "EXACT_PAIRED_SCORES_AND_DECISION",
+                    "data_purpose": self._data_purpose(db, campaign),
                     "budget_ms": row["budget_ms"], "reserved_ms": reserved, "charged_ms": charged,
-                    "remaining_ms": remaining, "history": history, "engineering": engineering}
+                    "remaining_ms": remaining, "history": history, "engineering": engineering,
+                    "budget_policy": "SOFT_WALL_TIME", "grant": grant_summary}
 
     def evidence(self, trial: str, run: str, key: bytes) -> dict[str, Any]:
         inputs = self.inputs(trial)
@@ -345,9 +556,14 @@ class Campaigns:
                     or (verified_decision(inputs.protocol, claim["observation"]) != result["decision"]
                         and result["late_receipt"] is None)):
                 raise RIError("receipt no longer matches the recorded experiment")
+            times = (db.execute("SELECT settled_at, promotion_recorded_at FROM campaign_run_times WHERE run=?",
+                                (run,)).fetchone() if has_table(db, "campaign_run_times") else None)
             # Raw evaluator stdout/stderr can contain restricted information.
             return {"receipt": artifact, "trial": trial, "run": run,
                     "execution": claim["execution"], "elapsed_ms": claim["elapsed_ms"],
+                    "provenance": "AUTHENTICATED_EXECUTION",
+                    "timing": {**(claim.get("timing") or {}), **(dict(times) if times is not None else {})},
+                    "reproduction": "MATCHED_PRIOR_RUN" if result["disposition"] == "REPRODUCED" else None,
                     "decision": result["decision"], "disposition": result["disposition"]}
 
     def _open(self, db: sqlite3.Connection, row: sqlite3.Row) -> float:
@@ -355,6 +571,107 @@ class Campaigns:
         if self._closed(db, row, now):
             raise RIError("campaign stopped or deadline reached")
         return now
+
+    def research_feedback(self, trial: str, run: str, key: bytes, *, public: bool = False) -> dict[str, Any]:
+        import statistics
+
+        evidence = self.evidence(trial, run, key)
+        with self.ledger.transaction(write=False) as db:
+            proposal = self._get_trial(db, trial)
+            campaign = self._get_campaign(db, proposal["campaign"])
+            if public:
+                self._require_public(db, campaign, proposal["baseline"], proposal["candidate"], evidence["receipt"])
+            purpose = self._data_purpose(db, campaign["id"])
+            claim = open_receipt(self.ledger._read(db, evidence["receipt"]), key, campaign["authority"])
+            spec = Protocol.parse(from_json(campaign["protocol"]))
+            observation = claim["observation"]
+            direction = 1 if spec.direction == "max" else -1
+            effects = ([direction * (after - before) for _, before, after in observation["scores"]]
+                       if observation["outcome"] == "ok" else [])
+            before, after = [from_json(self.ledger._read(db, proposal[field])) for field in ("baseline", "candidate")]
+            changed = sorted(name for name in before.keys() | after.keys()
+                             if name not in before or name not in after or before[name] != after[name])
+            candidate_diff: dict[str, object] = {"changed_fields": changed}
+            if self._git_policy(db, campaign["id"]) is not None:
+                import difflib
+
+                operations = list(difflib.ndiff(before["source"].splitlines(), after["source"].splitlines()))
+                candidate_diff = {"path": after["path"], "before_commit": before["commit"],
+                                  "after_commit": after["commit"], "added": sum(s.startswith("+ ") for s in operations),
+                                  "removed": sum(s.startswith("- ") for s in operations)}
+            summary = ({"n": len(effects), "min": min(effects), "mean": statistics.fmean(effects),
+                        "median": statistics.median(effects),
+                        "max": max(effects), "gap_to_promotion": max(0, spec.promote_delta - min(effects))}
+                       if effects else None)
+            return {"trial": trial, "run": run, "purpose": purpose, "changed_fields": changed,
+                    "candidate_diff": candidate_diff,
+                    "signed_effect": summary, "outcome": observation["outcome"],
+                    "disposition": evidence["disposition"], "elapsed_ms": evidence["elapsed_ms"],
+                    "open_question": "Does the observed effect generalize across independent validation systems?"}
+
+    @staticmethod
+    def _data_purpose(db: sqlite3.Connection, campaign: str) -> DataPurpose:
+        if has_table(db, "campaign_data_purposes"):
+            row = db.execute("SELECT purpose FROM campaign_data_purposes WHERE campaign=?", (campaign,)).fetchone()
+            if row is not None:
+                return DataPurpose(row["purpose"])
+        return DataPurpose.SEARCH
+
+    @staticmethod
+    def _bind_data_role(db: sqlite3.Connection, grant: str, dataset: str, purpose: DataPurpose,
+                        seeds: tuple[int, ...]) -> None:
+        role = db.execute("SELECT purpose FROM grant_data_roles WHERE grant_id=? AND dataset=?",
+                          (grant, dataset)).fetchone()
+        if role is not None and role["purpose"] != purpose:
+            raise RIError("dataset is already frozen for a different research purpose")
+        db.execute("INSERT INTO grant_data_roles VALUES (?, ?, ?) ON CONFLICT DO NOTHING", (grant, dataset, purpose))
+        for seed in seeds:
+            use = db.execute("SELECT purpose FROM grant_seed_roles WHERE grant_id=? AND seed=?", (grant, seed)).fetchone()
+            if use is not None and use["purpose"] != purpose:
+                raise RIError("seed is already frozen for a different research purpose")
+            db.execute("INSERT INTO grant_seed_roles VALUES (?, ?, ?) ON CONFLICT DO NOTHING", (grant, seed, purpose))
+
+    @staticmethod
+    def _classify(db: sqlite3.Connection, artifact: str, rank: int) -> None:
+        db.execute("INSERT INTO artifact_sensitivity VALUES (?, ?) ON CONFLICT DO NOTHING", (artifact, rank))
+
+    @staticmethod
+    def _sensitivity(db: sqlite3.Connection, campaign: sqlite3.Row, *artifacts: str) -> int:
+        rank = list(Sensitivity).index(Sensitivity(campaign["sensitivity"]))
+        if has_table(db, "artifact_sensitivity"):
+            for asset in (campaign["dataset"], campaign["evaluator"], *artifacts):
+                level = db.execute("SELECT MAX(rank) FROM artifact_sensitivity WHERE artifact=?", (asset,)).fetchone()[0]
+                if level is not None:
+                    rank = max(rank, int(level))
+        return rank
+
+    def _require_public(self, db: sqlite3.Connection, campaign: sqlite3.Row, *artifacts: str) -> None:
+        if (self._data_purpose(db, campaign["id"]) == DataPurpose.FINAL_HOLDOUT
+                or self._sensitivity(db, campaign, *artifacts) != 0):
+            raise RIError("external Agent briefs require a PUBLIC campaign and non-holdout inputs")
+
+    @staticmethod
+    def _git_policy(db: sqlite3.Connection, campaign: str) -> sqlite3.Row | None:
+        if not has_table(db, "campaign_git_policies"):
+            return None
+        return cast(sqlite3.Row | None, db.execute("SELECT * FROM campaign_git_policies WHERE campaign=?",
+                                                   (campaign,)).fetchone())
+
+    def _verify_engineering(self, db: sqlite3.Connection, campaign: sqlite3.Row, proposal: sqlite3.Row,
+                            key: bytes, execution: dict[str, str]) -> None:
+        policy = self._git_policy(db, campaign["id"])
+        if policy is None:
+            return
+        if execution.get("sandbox") != policy["provider"]:
+            raise RIError("sandbox manifest differs from the frozen Git policy")
+        approval = db.execute("SELECT receipt, signature FROM git_candidate_approvals WHERE trial=?",
+                              (proposal["id"],)).fetchone()
+        if approval is None:
+            raise RIError("Git candidate has no authenticated EI approval")
+        self.ledger._read(db, approval["receipt"])
+        material = canonical(["git-ei-v1", proposal["id"], approval["receipt"]]).encode()
+        if not hmac.compare_digest(approval["signature"], hmac.digest(key, material, "sha256").hex()):
+            raise RIError("Git candidate engineering approval authentication failed")
 
     @staticmethod
     def _closed(db: sqlite3.Connection, row: sqlite3.Row, now: float) -> bool:
@@ -372,6 +689,19 @@ class Campaigns:
         last = db.execute("SELECT after, sequence FROM campaign_promotions WHERE campaign=? "
                           "ORDER BY sequence DESC LIMIT 1", (row["id"],)).fetchone()
         return (str(row["initial"]), 0) if last is None else (str(last["after"]), int(last["sequence"]))
+
+    def _matches_incumbent(self, db: sqlite3.Connection, row: sqlite3.Row, proposal: sqlite3.Row) -> bool:
+        incumbent = self._incumbent(db, row)
+        return incumbent == (proposal["baseline"], proposal["baseline_revision"])
+
+    def _grant_budget(self, db: sqlite3.Connection, grant: str, now: float) -> tuple[int, int]:
+        reserved = charged = 0
+        for row in db.execute("SELECT c.id FROM campaigns c JOIN hypothesis_grants h "
+                              "ON h.hypothesis=c.hypothesis WHERE h.grant_id=?", (grant,)):
+            active, settled = self._budget(db, row["id"], now)
+            reserved += active
+            charged += settled
+        return reserved, charged
 
     @staticmethod
     def _budget(db: sqlite3.Connection, campaign: str, now: float = 0) -> tuple[int, int]:
@@ -403,8 +733,18 @@ class Campaigns:
 
     @staticmethod
     def _get_trial(db: sqlite3.Connection, key: str) -> sqlite3.Row:
-        row = db.execute("SELECT * FROM campaign_proposals WHERE id=?", (key,)).fetchone()
-        if row is None or identity(["campaign-trial-v1", row["campaign"], row["baseline"], row["candidate"]]) != key:
+        if has_table(db, "proposal_revisions"):
+            query = ("SELECT p.*, r.sequence AS baseline_revision FROM campaign_proposals p "
+                     "LEFT JOIN proposal_revisions r ON p.id=r.trial WHERE p.id=?")
+        else:
+            query = "SELECT p.*, NULL AS baseline_revision FROM campaign_proposals p WHERE p.id=?"
+        row = db.execute(query, (key,)).fetchone()
+        if row is None:
+            raise RIError("unknown trial or trial identity mismatch")
+        revision = row["baseline_revision"]
+        components = (["campaign-trial-v1", row["campaign"], row["baseline"], row["candidate"]] if revision is None
+                      else ["campaign-trial-v2", row["campaign"], row["baseline"], revision, row["candidate"]])
+        if identity(components) != key:
             raise RIError("unknown trial or trial identity mismatch")
         return cast(sqlite3.Row, row)
 
@@ -414,3 +754,7 @@ def validate_config(raw: bytes) -> bytes:
     if not isinstance(config, dict):
         raise RIError("candidate configuration must be a JSON object")
     return canonical(config).encode()
+
+
+def has_table(db: sqlite3.Connection, name: str) -> bool:
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None

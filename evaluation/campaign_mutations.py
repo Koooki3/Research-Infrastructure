@@ -12,7 +12,7 @@ MUTATIONS = {
                                "if False:", "test_forged_and_tampered_results_cannot_promote"),
     "campaign-budget": ("ri/campaign.py", 'if reserve > row["budget_ms"] - reserved - charged:',
                         "if False:", "test_budget_applies_across_concurrent_distinct_trials"),
-    "incumbent-cas": ("ri/campaign.py", 'if incumbent != proposal["baseline"]:\n            return "STALE_INCUMBENT"',
+    "incumbent-cas": ("ri/campaign.py", 'if not self._matches_incumbent(db, row, proposal):\n            return "STALE_INCUMBENT"',
                       'if False:\n            return "STALE_INCUMBENT"', "test_lease_replay_and_compare_and_swap"),
 }
 

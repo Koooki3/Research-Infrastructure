@@ -10,6 +10,8 @@ def score(config, dataset, seed):
     stages = {"euler": 1, "heun": 2, "rk4": 4}
     if method not in stages or type(steps) is not int or not 4 <= steps <= 128:
         raise ValueError("invalid numerical integration configuration")
+    if stages[method] * steps > dataset.get("max_nfe", 512):
+        raise ValueError("candidate exceeds the frozen derivative evaluation budget")
     rng = random.Random(seed)
     error = 0.0
     for _ in range(dataset["systems_per_seed"]):

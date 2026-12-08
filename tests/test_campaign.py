@@ -4,10 +4,11 @@ import unittest
 import subprocess
 import sys
 import random
+from dataclasses import replace
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from ri.campaign import Campaigns, Sensitivity
+from ri.campaign import Campaigns, DataPurpose, Sensitivity
 from ri.campaign_runner import execute, recover
 from ri.contracts import Protocol, RIError, canonical, digest, from_json
 from ri.execution_contract import environment_id, evaluator_contract
@@ -35,15 +36,16 @@ class CampaignTests(unittest.TestCase):
         self.campaign = self.make_campaign()
 
     def make_campaign(self, **kwargs):
+        protocol = kwargs.pop("protocol", self.protocol)
         config = {"key": self.key, "evaluator": self.evaluator, "dataset": b"0", "initial": self.initial,
                   "budget_ms": 6000, "deadline": 2000, **kwargs}
-        return self.campaigns.create(self.hypothesis, self.protocol, **config)
+        return self.campaigns.create(self.hypothesis, protocol, **config)
 
     def propose(self, value, campaign=None):
         campaign = self.campaign if campaign is None else campaign
         baseline = self.campaigns.status(campaign)["incumbent"]
         return self.campaigns.propose(campaign, canonical({"value": value}).encode(), "paired hypothesis",
-                                      expected=baseline)
+                                      expected=baseline, expected_revision=self.campaigns.status(campaign)["sequence"])
 
     def acquire(self, trial):
         return self.campaigns.acquire(trial, "fixture", self.execution, self.key)
@@ -130,6 +132,114 @@ class CampaignTests(unittest.TestCase):
         with self.assertRaisesRegex(RIError, "budget exhausted"):
             self.acquire(self.propose(88, campaign))
 
+    def test_overrun_is_not_retryable_even_when_child_timed_out(self):
+        trial = self.propose(4)
+        lease = self.acquire(trial)
+        inputs = self.campaigns.inputs(trial)
+        raw = from_json(measure_campaign(inputs.protocol, inputs.artifacts, self.folder / "scratch"))
+        raw["outcome"], raw["scores"] = "timeout", None
+        raw["arms"]["baseline"]["outcome"] = "timeout"
+        raw["arms"]["baseline"]["runs"][0]["outcome"] = "timeout"
+        signed = ExecutionReceipt(inputs.campaign, trial, lease.run, lease.generation, inputs.hashes,
+                                  self.execution, 2500, raw).seal(self.key)
+        result = self.campaigns.settle(lease, signed, self.key)
+        self.assertEqual(result["disposition"], "BUDGET_OVERRUN")
+        self.assertEqual(result["charged_ms"], 2500)
+        with self.assertRaisesRegex(RIError, "terminal"):
+            self.acquire(trial)
+
+    def test_research_grant_cannot_be_reset_by_a_new_campaign_or_revision(self):
+        other = self.make_campaign(reason="other campaign under the same implicit grant")
+        for candidate in (5, 6, 7):
+            self.acquire(self.propose(candidate))
+        with self.assertRaisesRegex(RIError, "research grant budget exhausted"):
+            self.acquire(self.propose(2, other))
+        self.campaigns.stop(self.campaign, self.key, "allow explicit revision")
+        revision = self.make_campaign(parent=self.campaign, reason="revision", dataset=b"12")
+        with self.assertRaisesRegex(RIError, "research grant budget exhausted"):
+            self.acquire(self.propose(2, revision))
+        replacement = self.campaigns.authorize(self.key, budget_ms=10_000, deadline=2100, purpose="different grant")
+        with self.assertRaisesRegex(RIError, "already has a frozen research grant"):
+            self.make_campaign(grant=replacement)
+        grant = self.campaigns.status(revision)["grant"]["id"]
+        with self.assertRaisesRegex(RIError, "incorrect research authority"):
+            self.campaigns.extend_grant(grant, bytes(32), budget_ms=8000, deadline=2100, reason="unauthorized")
+        self.campaigns.extend_grant(grant, self.key, budget_ms=8000, deadline=2100, reason="approved additional work")
+        self.assertEqual(self.campaigns.status(revision)["grant"]["reserved_ms"], 6000)
+        self.acquire(self.propose(99, revision))
+
+    def test_content_aba_does_not_restore_the_old_incumbent_revision(self):
+        sign = self.folder / "slope.txt"
+        sign.write_text("1")
+        evaluator = f"""from pathlib import Path
+def score(config, dataset, seed):
+    return int(Path({str(sign)!r}).read_text()) * config['value'] + seed
+""".encode()
+        campaign = self.make_campaign(evaluator=evaluator)
+        delayed = self.acquire(self.propose(4, campaign))
+        delayed_receipt = self.receipt(delayed)
+        first = self.acquire(self.propose(2, campaign))
+        self.assertEqual(self.campaigns.settle(first, self.receipt(first), self.key)["disposition"], "PROMOTED")
+        sign.write_text("-1")
+        returning = self.acquire(self.propose(0, campaign))
+        self.assertEqual(self.campaigns.settle(returning, self.receipt(returning), self.key)["disposition"], "PROMOTED")
+        state = self.campaigns.status(campaign)
+        self.assertEqual((state["incumbent"], state["sequence"]), (digest(self.initial), 2))
+        self.assertEqual(self.campaigns.settle(delayed, delayed_receipt, self.key)["disposition"], "STALE_INCUMBENT")
+        with self.assertRaisesRegex(RIError, "expected incumbent revision"):
+            self.campaigns.propose(campaign, b'{"value":5}', "stale client", expected=digest(self.initial))
+
+    def test_holdout_is_separate_single_access_and_never_public_feedback(self):
+        with self.assertRaisesRegex(RIError, "already frozen"):
+            self.make_campaign(data_purpose=DataPurpose.FINAL_HOLDOUT)
+        with self.assertRaisesRegex(RIError, "seed is already frozen"):
+            self.make_campaign(dataset=b"42", data_purpose=DataPurpose.FINAL_HOLDOUT)
+        final = self.make_campaign(dataset=b"42", data_purpose=DataPurpose.FINAL_HOLDOUT,
+                                   protocol=replace(self.protocol, seeds=(5, 6)))
+        trial = self.propose(4, final)
+        result = execute(self.campaigns, trial, "operator", self.key, digest(self.evaluator))
+        self.assertEqual(result["disposition"], "EVALUATED_ONLY")
+        with self.assertRaisesRegex(RIError, "PUBLIC campaign and non-holdout"):
+            self.campaigns.research_feedback(trial, result["run"], self.key, public=True)
+        with self.assertRaisesRegex(RIError, "holdout already attempted"):
+            self.acquire(self.propose(5, final))
+
+    def test_private_candidate_stays_private_after_promotion(self):
+        evaluator = self.evaluator + b"# unique public scope\n"
+        public = self.make_campaign(evaluator=evaluator, dataset=b"77", initial=b'{"value":77}',
+                                    sensitivity=Sensitivity.PUBLIC)
+        key = self.campaigns.status(public)["incumbent"]
+        trial = self.campaigns.propose(public, b'{"value":81}', "private input", expected=key,
+                                      expected_revision=0, sensitivity=Sensitivity.PRIVATE)
+        result = execute(self.campaigns, trial, "operator", self.key, digest(evaluator))
+        self.assertEqual(result["disposition"], "PROMOTED")
+        with self.assertRaisesRegex(RIError, "PUBLIC campaign"):
+            self.campaigns.public_brief(public)
+
+    def test_recovery_rebuilds_authenticated_full_sample_journal(self):
+        trial = self.propose(4)
+        script = """
+import os, sys
+from pathlib import Path
+from ri.campaign import Campaigns
+from ri.ledger import Ledger
+from ri import campaign_runner
+saver = campaign_runner._persist
+def kill_before_final(path, content):
+    if path.parent.name == 'receipts':
+        os._exit(29)
+    saver(path, content)
+campaign_runner._persist = kill_before_final
+campaign_runner.execute(Campaigns(Ledger(Path(sys.argv[1]), lambda: 1000)), sys.argv[2],
+                        'crashed operator', bytes(range(32)), sys.argv[3])
+"""
+        result = subprocess.run([sys.executable, "-c", script, str(self.ledger.path), trial, digest(self.evaluator)],
+                                check=False, timeout=15)
+        self.assertEqual(result.returncode, 29)
+        run = self.campaigns.status(self.campaign)["history"][0]["run"]
+        self.assertEqual(recover(self.campaigns, run, self.key)["disposition"], "PROMOTED")
+        self.assertIn("last_sample_observed_at", self.campaigns.evidence(trial, run, self.key)["timing"])
+
     def test_lease_replay_and_compare_and_swap(self):
         left, right = self.propose(2), self.propose(3)
         a, b = self.acquire(left), self.acquire(right)
@@ -195,9 +305,11 @@ class CampaignTests(unittest.TestCase):
             with self.subTest(privacy=privacy):
                 with self.assertRaisesRegex(RIError, "PUBLIC campaign"):
                     self.campaigns.public_brief(self.make_campaign(sensitivity=privacy))
-        brief = self.campaigns.public_brief(self.make_campaign(sensitivity=Sensitivity.PUBLIC))
-        self.assertEqual(set(brief), {"campaign", "candidate_configuration", "incumbent", "frozen_protocol"})
-        self.assertEqual(brief["candidate_configuration"], {"value": 0})
+        brief = self.campaigns.public_brief(self.make_campaign(sensitivity=Sensitivity.PUBLIC,
+            evaluator=self.evaluator + b"# public fixture\n", dataset=b"100", initial=b'{"value":100}'))
+        self.assertEqual(set(brief), {"campaign", "candidate_configuration", "incumbent", "incumbent_revision",
+                                      "frozen_protocol"})
+        self.assertEqual(brief["candidate_configuration"], {"value": 100})
 
     def test_supervisor_exit_after_receipt_journal_can_be_recovered(self):
         trial = self.propose(4)

@@ -42,10 +42,10 @@ def main() -> None:
         campaign = from_json(marker.read_bytes())["id"]
     else:
         question = ledger.question("Can a fixed-step integrator reduce error per compute cost on damped oscillators?")
-        h = ledger.hypothesis(question, "Alternative method and step count improve the held-out paired objective",
+        h = ledger.hypothesis(question, "Alternative method and step count improve the paired search objective",
                               "The tested candidate is worse on every seed", "Gain comes from extra function calls")
         campaign = campaigns.create(h, spec, evaluator=evaluator,
-                                    dataset=b'{"stage_cost":0.00018,"systems_per_seed":48}',
+                                    dataset=b'{"max_nfe":72,"stage_cost":0.00018,"systems_per_seed":48}',
                                     initial=b'{"method":"euler","steps":32}', key=key,
                                     budget_ms=25_000, deadline=int(time.time()) + 3_600,
                                     sensitivity=Sensitivity.PUBLIC)
@@ -69,7 +69,7 @@ def main() -> None:
             if last and last["disposition"] not in {"PENDING", "EXPIRED", "RETRYABLE"}:
                 continue
             trial = campaigns.propose(campaign, proposal, "Evaluate a neighboring method or step count",
-                                      expected=baseline)
+                                      expected=baseline, expected_revision=state["sequence"])
             try:
                 result = execute(campaigns, trial, "numerical-search", key, digest(evaluator))
             except RIError as error:

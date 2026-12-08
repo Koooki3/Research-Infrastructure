@@ -7,6 +7,7 @@ import random
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -134,24 +135,50 @@ def paired_order(protocol: Protocol) -> list[tuple[int, str]]:
             for arm in (first, arms[1 - arms.index(first)])]
 
 
-def measure_campaign(protocol: Protocol, data: dict[str, bytes], scratch: Path) -> bytes:
+def measure_campaign(protocol: Protocol, data: dict[str, bytes], scratch: Path, *,
+                     checkpoint: Callable[[int, str, dict[str, object]], None] | None = None,
+                     observe: Callable[[Path, Protocol, dict[str, bytes], str, float],
+                                       tuple[dict[str, object], dict[int, float]]] | None = None) -> bytes:
     """Use separate seed processes, a frozen balanced order and equal arm budgets."""
     from dataclasses import replace
 
     scratch.mkdir(parents=True, exist_ok=True)
     order = paired_order(protocol)
-    remaining = dict.fromkeys(("baseline", "candidate"), protocol.timeout_seconds / 2)
-    logs: dict[str, list[dict[str, object]]] = {arm: [] for arm in remaining}
-    scores: dict[str, dict[int, float]] = {arm: {} for arm in remaining}
+    # The permit covers startup, evaluation and cleanup. Charge measured overruns rather than
+    # truncating them. Leave a portion of the nominal window for supervision and journaling.
+    overhead = min(0.25, protocol.timeout_seconds / 10)
+    remaining = dict.fromkeys(("baseline", "candidate"), (protocol.timeout_seconds - overhead) / 2)
+    records: list[tuple[int, str, dict[str, object]]] = []
     with tempfile.TemporaryDirectory(prefix="paired-", dir=scratch) as path:
         root = Path(path)
         for seed, arm in order:
             start = time.monotonic()
-            log, result = _measure_arm(root / f"{seed}-{arm}", replace(protocol, seeds=(seed,)),
-                                       data, arm, start + remaining[arm], 1024)
+            scoped = replace(protocol, seeds=(seed,))
+            if observe is None:
+                log, _ = _measure_arm(root / f"{seed}-{arm}", scoped, data, arm, start + remaining[arm], 1024)
+            else:
+                log, _ = observe(root / f"{seed}-{arm}", scoped, data, arm, start + remaining[arm])
+            if checkpoint is not None:
+                checkpoint(seed, arm, log)
             remaining[arm] = max(0, remaining[arm] - (time.monotonic() - start))
-            logs[arm].append({"seed": seed, **log})
-            scores[arm].update(result)
+            records.append((seed, arm, log))
+    return pack_campaign(protocol, records)
+
+
+def pack_campaign(protocol: Protocol, records: list[tuple[int, str, dict[str, object]]]) -> bytes:
+    order = paired_order(protocol)
+    if [(seed, arm) for seed, arm, _ in records] != order:
+        raise RIError("checkpoint does not cover the frozen run schedule")
+    logs: dict[str, list[dict[str, object]]] = {arm: [] for arm in ("baseline", "candidate")}
+    scores: dict[str, dict[int, float]] = {arm: {} for arm in logs}
+    for seed, arm, log in records:
+        logs[arm].append({"seed": seed, **log})
+        if log["outcome"] == "ok":
+            streams = log["streams"]
+            if not isinstance(streams, dict):
+                raise RIError("checkpoint is missing raw streams")
+            values = from_json(base64.b64decode(streams["stdout"]["base64"], validate=True))
+            scores[arm][seed] = number(values[0][1])
     arms: dict[str, dict[str, object]] = {}
     for arm, runs in logs.items():
         outcome = next((str(run["outcome"]) for run in runs if run["outcome"] != "ok"), "ok")
