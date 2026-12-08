@@ -34,7 +34,8 @@ def main() -> None:
         result = subprocess.check_output([entry, "demo"], cwd=folder, env=env, timeout=20)
         report = json.loads(result)
         if report["result"]["decision"] != "PROMOTE" or len(report["attempts"]) != 1:
-            raise SystemExit("installed RI did not produce the expected evidence")
+            observations = {arm: log["outcome"] for arm, log in report["observation"]["arms"].items()}
+            raise SystemExit(f"installed RI did not produce the expected evidence: {observations}")
         print(json.dumps({"installed_demo": "PASS", "trial": report["trial"]["id"]}))
 
 

@@ -38,8 +38,7 @@ def capture(argv: list[str], cwd: Path, env: dict[str, str], timeout: float, lim
 
     process = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               start_new_session=os.name == "posix",
-                               creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0)
+                               start_new_session=os.name == "posix")
     assert process.stdout is not None and process.stderr is not None and process.stdin is not None
     job = None
     try:

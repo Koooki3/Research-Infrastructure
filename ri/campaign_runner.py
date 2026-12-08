@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import math
 import os
-import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -18,7 +17,7 @@ from .receipts import ExecutionReceipt
 def execution_identity() -> dict[str, str]:
     return {**environment(), "environment": environment_id(), "contract": evaluator_contract(),
             "runner": digest(Path(runner.__file__).read_bytes()), "driver": digest(runner.DRIVER.encode()),
-            "argv": canonical([sys.executable, "-I", "-S", "-X", "utf8", "-c", "sha256:" +
+            "argv": canonical([runner.evaluator_python(), "-I", "-S", "-X", "utf8", "-c", "sha256:" +
                                digest(runner.DRIVER.encode())])}
 
 def execute(campaigns: Campaigns, trial: str, worker: str, key: bytes, evaluator_digest: str,

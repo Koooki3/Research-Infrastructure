@@ -37,6 +37,12 @@ print(json.dumps(scores, allow_nan=False))
 """
 
 
+def evaluator_python() -> str:
+    # The Windows venv launcher creates a second interpreter process. Launch the base
+    # executable directly so the Job Object can keep the one-process limit in place.
+    return str(getattr(sys, "_base_executable", sys.executable)) if sys.platform == "win32" else sys.executable
+
+
 def adjudicate(protocol: Protocol, raw: bytes) -> Decision:
     try:
         data = from_json(raw)
@@ -90,7 +96,7 @@ def _measure_arm(root: Path, protocol: Protocol, data: dict[str, bytes], arm: st
     remaining = deadline - time.monotonic()
     if remaining > 0:
         try:
-            observed = capture([sys.executable, "-I", "-S", "-X", "utf8", "-c", DRIVER],
+            observed = capture([evaluator_python(), "-I", "-S", "-X", "utf8", "-c", DRIVER],
                                root, env, remaining, output_limit)
         except OSError as error:
             outcome = "error"

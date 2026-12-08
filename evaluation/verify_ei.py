@@ -46,9 +46,17 @@ def main() -> None:
         "campaign-mutations": ["evaluation/campaign_mutations.py"],
     }
     for name, command in commands.items():
-        execute(ewk, "run", "--evidence", str(receipt), "--id", name, "--timeout", "90",
-                "--input", str(Path(ewk)), "--input", str(Path(lifecycle)), "--",
-                sys.executable, *command)
+        try:
+            execute(ewk, "run", "--evidence", str(receipt), "--id", name, "--timeout", "90",
+                    "--input", str(Path(ewk)), "--input", str(Path(lifecycle)), "--",
+                    sys.executable, *command)
+        except subprocess.CalledProcessError:
+            if receipt.is_file():
+                entries = json.loads(receipt.read_bytes())["records"]
+                for entry in entries:
+                    if entry["id"] == name:
+                        print(entry["output_tail"], file=sys.stderr)
+            raise
     execute(ewk, "check", "--evidence", str(receipt), "--require", ",".join(commands))
     print(json.dumps({"project_ei": "PASS", "checks": list(commands)}))
 

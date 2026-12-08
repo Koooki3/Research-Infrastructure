@@ -20,11 +20,15 @@ def evaluator_contract() -> str:
 
 @lru_cache(maxsize=1)
 def environment() -> dict[str, str]:
+    from .runner import evaluator_python
+
     with Path(sys.executable).open("rb") as stream:
         executable = hashlib.file_digest(stream, "sha256").hexdigest()
+    with Path(evaluator_python()).open("rb") as stream:
+        evaluator = hashlib.file_digest(stream, "sha256").hexdigest()
     return {"python": sys.version, "implementation": sys.implementation.name,
             "platform": platform.platform(), "machine": platform.machine(), "processor": platform.processor(),
-            "python_binary": executable}
+            "python_binary": executable, "evaluator_binary": evaluator}
 
 
 def environment_id() -> str:
