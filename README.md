@@ -21,6 +21,8 @@ The v0.3 Gaussian flow-matching study uses an independent midpoint oracle, immut
 
 The v0.4 development build requires `ri campaign authorize-final TRIAL --key KEY` before acquiring a final holdout lease. The authorization binds the question, split, policy and exact trial. Research plans with a validation contract can bind a trial before execution. `ri discovery next QUESTION --bound --remaining-ms MS` ranks affordable bound plans. The operator can use `ri discovery advance` to execute or recover the bound trial and `ri discovery plans QUESTION` to inspect its state. Discovery records, operator keys and raw responses belong in the operator workspace.
 
+`ri discovery verify-identity QUESTION --certificate PATH` checks exact integer polynomial identities and records the expression, normal form and checker hash. The public Gaussian fixture checks the drift numerator identity that is used in the scalar derivation.
+
 ## Evidence and trust
 
 The operator owns the evaluator, the execution key, and the ledger. Candidate proposals supply JSON configurations. Public Agent briefs are opt-in per campaign. Evaluation receipts authenticate runs at this local trust boundary, and promotions advance a campaign's incumbent under its frozen rule. Statistical inference, unrestricted code execution, and autonomous publication have separate acceptance requirements.

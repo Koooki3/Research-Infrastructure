@@ -180,6 +180,9 @@ def parser() -> argparse.ArgumentParser:
     assess.add_argument("--verdict", choices=("SUPPORTS", "OPPOSES", "INCONCLUSIVE", "INVALID"), required=True)
     assess.add_argument("--analysis", required=True)
     assess.add_argument("--evidence", required=True, nargs="+")
+    verify_identity = research.add_parser("verify-identity", help="check and record an integer polynomial identity")
+    verify_identity.add_argument("question")
+    verify_identity.add_argument("--certificate", type=Path, required=True)
     return root
 
 
@@ -252,6 +255,8 @@ def dispatch_discovery(ledger: Ledger, args: argparse.Namespace) -> object:
                                                args.description)}
         case "assess":
             return {"id": research.assess(question, args.plan, args.verdict, args.analysis, args.evidence)}
+        case "verify-identity":
+            return {"id": research.verify_identity(question, from_json(read_artifact(args.certificate)))}
         case _:
             raise RIError("unknown discovery operation")
 

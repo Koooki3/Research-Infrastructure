@@ -1,0 +1,5 @@
+{
+  "variables": ["t", "sigma", "x"],
+  "lhs": ["mul", ["pow", "x", 2], ["diff", "t", ["add", ["pow", ["add", 1, ["mul", -1, "t"]], 2], ["pow", ["mul", "sigma", "t"], 2]]]],
+  "rhs": ["mul", 2, ["pow", "x", 2], ["add", ["mul", ["pow", "sigma", 2], "t"], "t", -1]]
+}

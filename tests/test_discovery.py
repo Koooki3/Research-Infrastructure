@@ -2,12 +2,52 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ri.contracts import RIError, canonical
+from ri.contracts import RIError, canonical, from_json
 from ri.discovery import Discovery, IndependentReview, LiteratureEvidence, ResearchPlan
 from ri.ledger import Ledger
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_gaussian_drift_certificate_has_the_exact_normal_form(self):
+        from ri.polynomial import check_identity
+
+        fixture = Path(__file__).resolve().parents[1] / "evaluation" / "fixtures" / "gaussian-drift-identity.json"
+        result = check_identity(from_json(fixture.read_bytes()))
+        self.assertEqual(result["normal_form"], [[[0, 0, 2], -2], [[1, 0, 2], 2], [[1, 2, 2], 2]])
+
+    def test_formal_identity_checks_expression_and_cannot_upgrade_prose(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ledger = Ledger(Path(directory) / "theory.sqlite")
+            ledger.init("theory")
+            question = ledger.question("Which drift identities can be checked exactly?")
+            discovery = Discovery(ledger)
+            x = "x"
+            certificate = {"variables": [x], "lhs": ["diff", x, ["pow", ["add", x, 1], 2]],
+                           "rhs": ["add", ["mul", 2, x], 2]}
+            checked = discovery.verify_identity(question, certificate)
+            self.assertEqual(checked, discovery.verify_identity(question, certificate))
+            record = discovery.records(question)[-1]
+            self.assertEqual(record["qualification"], "FORMALLY_VERIFIED")
+            self.assertEqual(record["lhs"], certificate["lhs"])
+            with self.assertRaisesRegex(RIError, "identity is false"):
+                discovery.verify_identity(question, {**certificate, "rhs": ["add", ["mul", 2, x], 1]})
+            with self.assertRaisesRegex(RIError, "polynomial exponent"):
+                discovery.verify_identity(question, {**certificate, "lhs": ["pow", x, 9]})
+            with self.assertRaisesRegex(RIError, "requires variables, lhs and rhs"):
+                discovery.verify_identity(question, {**certificate, "theorem": "Unrelated prose"})
+            deep = x
+            for _ in range(17):
+                deep = ["add", deep]
+            with self.assertRaisesRegex(RIError, "expression budget"):
+                discovery.verify_identity(question, {**certificate, "lhs": deep})
+            with self.assertRaisesRegex(RIError, "unknown research evidence provenance"):
+                discovery.observe(question, "FORMALLY_VERIFIED", checked, "An unrelated scientific claim")
+            self.assertEqual(len(discovery.records(question)), 1)
+            discovery.observe(question, "FORMAL_DERIVATION", checked, "Legacy unchecked derivation")
+            translated = discovery.records(question)[-1]
+            self.assertEqual((translated["provenance"], translated["qualification"]),
+                             ("ANALYTIC_DERIVATION", "SELF_REPORTED"))
+
     def test_plans_link_claims_and_require_separate_review_identity(self):
         with tempfile.TemporaryDirectory() as directory:
             ledger = Ledger(Path(directory) / "study.sqlite")

@@ -279,6 +279,17 @@ class Discovery:
                                                     "description": required(description),
                                                     "qualification": "SELF_REPORTED"})
 
+    def verify_identity(self, question: str, certificate: object) -> str:
+        from pathlib import Path
+
+        from . import polynomial
+
+        checked = polynomial.check_identity(certificate)
+        checker = digest(Path(polynomial.__file__).read_bytes().replace(b"\r\n", b"\n"))
+        return self._add(question, "formal_identity", {**checked, "checker": "integer-polynomial-v1",
+                         "checker_sha256": checker, "certificate_sha256": identity(certificate),
+                         "qualification": "FORMALLY_VERIFIED"})
+
     def observe_run(self, question: str, trial: str, run: str, key: bytes, description: str) -> str:
         with self.ledger.transaction(write=False) as db:
             source = db.execute("""SELECT h.question FROM hypotheses h JOIN campaigns c ON c.hypothesis=h.id
