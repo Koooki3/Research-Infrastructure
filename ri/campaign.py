@@ -375,7 +375,8 @@ class Campaigns:
                 raise RIError("final evaluation authorization requires a holdout trial")
             question = db.execute("SELECT question FROM hypotheses WHERE id=?",
                                   (campaign["hypothesis"],)).fetchone()[0]
-            split = self._split_identity(db, campaign)
+            manifest = self._split_manifest(db, campaign)
+            split = identity(["final-evaluation-split-v1", from_json(manifest[0]), manifest[1]])
             policy = identity(["final-evaluation-policy-v1", campaign["protocol_id"],
                                proposal["baseline"], proposal["candidate"]])
             authorization = identity(["final-evaluation-v1", question, split, policy])
@@ -385,22 +386,36 @@ class Campaigns:
                 if len(previous) == 1 and tuple(previous[0]) == (trial, authorization):
                     return authorization
                 raise RIError("final evaluation authorization already frozen for this question or split")
+            if self._reserved_final_overlap(db, manifest):
+                raise RIError("final evaluation authorization overlaps an already reserved split")
             # Historical final leases and prior exposure still spend the split.
-            prior_runs = db.execute("""SELECT c.*, h.question, d.purpose FROM campaigns c
-                JOIN campaign_data_purposes d ON d.campaign=c.id JOIN hypotheses h ON h.id=c.hypothesis
+            prior_runs = db.execute("""SELECT c.*, h.question, COALESCE(d.purpose, 'SEARCH') AS purpose FROM campaigns c
+                LEFT JOIN campaign_data_purposes d ON d.campaign=c.id JOIN hypotheses h ON h.id=c.hypothesis
                 WHERE EXISTS (SELECT 1 FROM campaign_proposals p
                     JOIN campaign_runs r ON r.trial=p.id WHERE p.campaign=c.id)""").fetchall()
             if any((row["question"] == question and row["purpose"] == DataPurpose.FINAL_HOLDOUT)
-                   or self._split_identity(db, row) == split for row in prior_runs):
+                   or self._overlapping_split(manifest, self._split_manifest(db, row)) for row in prior_runs):
                 raise RIError("final evaluation authorization cannot reopen a historical holdout")
             db.execute("INSERT INTO final_evaluation_authorizations VALUES (?, ?, ?, ?, ?)",
                        (question, split, trial, policy, authorization))
             return authorization
 
-    def _split_identity(self, db: sqlite3.Connection, campaign: sqlite3.Row) -> str:
+    def _split_manifest(self, db: sqlite3.Connection, campaign: sqlite3.Row) -> tuple[str, tuple[int, ...]]:
         protocol = Protocol.parse(from_json(campaign["protocol"]))
-        dataset = from_json(self.ledger._read(db, campaign["dataset"]))
-        return identity(["final-evaluation-split-v1", dataset, protocol.seeds])
+        return canonical(from_json(self.ledger._read(db, campaign["dataset"]))), protocol.seeds
+
+    @staticmethod
+    def _overlapping_split(first: tuple[str, tuple[int, ...]], second: tuple[str, tuple[int, ...]]) -> bool:
+        return first[0] == second[0] and not set(first[1]).isdisjoint(second[1])
+
+    def _reserved_final_overlap(self, db: sqlite3.Connection, manifest: tuple[str, tuple[int, ...]],
+                                except_order: int | None = None) -> bool:
+        reservations = db.execute("""SELECT c.* FROM final_evaluation_authorizations a
+            LEFT JOIN final_evaluation_access used ON used.authorization=a.id
+            JOIN campaign_proposals p ON p.id=a.trial JOIN campaigns c ON c.id=p.campaign
+            WHERE :own IS NULL OR (a.rowid<>:own AND (a.rowid<:own OR used.run IS NOT NULL))""",
+                                  {"own": except_order})
+        return any(self._overlapping_split(manifest, self._split_manifest(db, row)) for row in reservations)
 
     def acquire(self, trial: str, worker: str, execution: dict[str, str], key: bytes,
                 *, reproduce: str | None = None) -> RunLease:
@@ -441,13 +456,14 @@ class Campaigns:
                 raise RIError("research grant budget exhausted")
             authorization = None
             if self._data_purpose(db, row["id"]) == DataPurpose.FINAL_HOLDOUT:
-                authorization = db.execute("""SELECT a.id FROM final_evaluation_authorizations a
+                authorization = db.execute("""SELECT a.id, a.rowid AS ordinal FROM final_evaluation_authorizations a
                     LEFT JOIN final_evaluation_access used ON used.authorization=a.id
                     WHERE a.trial=? AND used.run IS NULL""", (trial,)).fetchone()
                 if authorization is None or reproduce is not None:
                     raise RIError("final evaluation authorization is missing or already consumed")
-            elif db.execute("SELECT 1 FROM final_evaluation_authorizations WHERE split=?",
-                            (self._split_identity(db, row),)).fetchone():
+                if self._reserved_final_overlap(db, self._split_manifest(db, row), authorization["ordinal"]):
+                    raise RIError("final evaluation authorization overlaps an earlier reserved or spent split")
+            elif self._reserved_final_overlap(db, self._split_manifest(db, row)):
                 raise RIError("final evaluation authorization forbids access through a different purpose")
             runs = db.execute("""SELECT r.*, s.disposition FROM campaign_runs r
                 LEFT JOIN campaign_settlements s ON s.run=r.id WHERE r.trial=? ORDER BY generation""",

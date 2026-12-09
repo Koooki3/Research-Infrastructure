@@ -333,6 +333,39 @@ def score(config, dataset, seed):
         with self.assertRaisesRegex(RIError, "final evaluation authorization"):
             self.acquire(other)
 
+    def test_final_holdout_blocks_partial_seed_reuse_across_questions_and_grants(self):
+        dataset = b'{"cohort":1}'
+        final = self.make_campaign(dataset=dataset, data_purpose=DataPurpose.FINAL_HOLDOUT,
+                                   protocol=replace(self.protocol, seeds=(17, 18)))
+        self.campaigns.authorize_final(self.propose(4, final), self.key)
+        def new_trial(purpose, seeds):
+            question = self.ledger.question(f"Reworded question using another grant for {purpose}")
+            hypothesis = self.ledger.hypothesis(question, "Different summary", "Negative effect", "Sampling variation")
+            new_grant = self.campaigns.authorize(self.key, budget_ms=6000, deadline=2000,
+                                                 purpose=f"Separate grant for {purpose}")
+            campaign = self.campaigns.create(hypothesis, replace(self.protocol, seeds=seeds), key=self.key,
+                evaluator=self.evaluator, dataset=b'{ "cohort": 1 }', initial=self.initial, budget_ms=6000,
+                deadline=2000, grant=new_grant, data_purpose=purpose)
+            return self.propose(4, campaign)
+
+        with self.assertRaisesRegex(RIError, "final evaluation authorization"):
+            self.acquire(new_trial(DataPurpose.SEARCH, (18, 19)))
+        with self.assertRaisesRegex(RIError, "final evaluation authorization"):
+            self.campaigns.authorize_final(new_trial(DataPurpose.FINAL_HOLDOUT, (17, 20)), self.key)
+        self.acquire(new_trial(DataPurpose.SEARCH, (21, 22)))
+
+    def test_final_holdout_cannot_authorize_a_partly_exposed_validation_split(self):
+        dataset = b'{"cohort":2}'
+        searched = self.make_campaign(dataset=dataset, protocol=replace(self.protocol, seeds=(31, 32)))
+        self.acquire(self.propose(4, searched))
+        question = self.ledger.question("Could a new question inherit already exposed samples?")
+        hypothesis = self.ledger.hypothesis(question, "A validation improvement", "A loss", "A selection effect")
+        final = self.campaigns.create(hypothesis, replace(self.protocol, seeds=(32, 33)), key=self.key,
+            evaluator=self.evaluator, dataset=b'{ "cohort": 2 }', initial=self.initial,
+            budget_ms=6000, deadline=2000, data_purpose=DataPurpose.FINAL_HOLDOUT)
+        with self.assertRaisesRegex(RIError, "final evaluation authorization"):
+            self.campaigns.authorize_final(self.propose(4, final), self.key)
+
     def test_schema_migration_preserves_receipts_and_historical_holdout_spend(self):
         final = self.make_campaign(dataset=b"88", data_purpose=DataPurpose.FINAL_HOLDOUT,
                                    protocol=replace(self.protocol, seeds=(17, 18)))
