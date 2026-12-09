@@ -13,8 +13,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from flow_candidates import ANGLE, HALF_BLEND, INVALID, UNIFORM  # noqa: E402
 from ri.campaign import Campaigns, DataPurpose, Sensitivity  # noqa: E402
-from ri.contracts import Protocol, canonical, digest, from_json  # noqa: E402
-from ri.discovery import Discovery, LiteratureEvidence, ResearchPlan, ValidationContract  # noqa: E402
+from ri.contracts import MetricContract, Protocol, canonical, digest, from_json  # noqa: E402
+from ri.discovery import (Discovery, EmpiricalProposition, LiteratureEvidence,  # noqa: E402
+                          ResearchPlan, ValidationContract)
 from ri.engineering import git  # noqa: E402
 from ri.git_candidate import engineering_check, snapshot  # noqa: E402
 from ri.ledger import Ledger  # noqa: E402
@@ -68,16 +69,27 @@ def main() -> None:
                                purpose="one fixed Gaussian flow study")
     evaluator = Path(__file__).with_name("flow_oracle.py").read_bytes()
     initial = snapshot(repo, base, base, "mesh.py")
+    metric_contract = MetricContract("mean_squared_relative_std_error", "squared_relative_error",
+                                     "min", "min_paired_signed_effect")
     stages = {}
+    stage_splits: dict[str, str] = {}
     for phase, purpose in (("search", DataPurpose.SEARCH), ("validation", DataPurpose.VALIDATION),
                            ("final_holdout", DataPurpose.FINAL_HOLDOUT)):
         data = {k: v for k, v in plan[phase].items() if k != "seeds"}
-        protocol = Protocol(tuple(plan[phase]["seeds"]), "min", 1e-6, -1e-6, 1, 6, 6)
+        data_bytes = canonical(data).encode()
+        seeds = tuple(plan[phase]["seeds"])
+        protocol = Protocol(seeds, "min", 1e-6, -1e-6, 1, 6, 6)
+        split_id = campaign.register_split(
+            key, family="public-gaussian-flow-v03", split_name=phase, dataset=data_bytes, seeds=seeds,
+            sample_ids=tuple(f"gaussian-v03-{phase}-{seed}" for seed in seeds),
+            generator=digest(evaluator), sealed=(purpose == DataPurpose.FINAL_HOLDOUT))
+        stage_splits[phase] = split_id
         stages[phase] = campaign.create(hypotheses[0], protocol, evaluator=evaluator,
-                                       dataset=canonical(data).encode(), initial=initial,
+                                       dataset=data_bytes, initial=initial,
                                        key=key, budget_ms=plan["budget"]["campaign_ms"], deadline=deadline,
                                        sensitivity=Sensitivity.PRIVATE, data_purpose=purpose, git_candidate=True,
-                                       grant=grant, reason=f"frozen {phase} data")
+                                       grant=grant, reason=f"frozen {phase} data",
+                                       metric=metric_contract, split_id=split_id)
     aggregate = []
 
     def evaluate(phase: str, label: str, source: str, information: float) -> dict:
@@ -85,7 +97,10 @@ def main() -> None:
                             {"search": "pilot", "validation": "validation", "final_holdout": "holdout"}[phase],
                             information, 0.9, 6000)
         experiment = discovery.plan(question, item,
-                                    validation=ValidationContract("relative standard deviation error", 1e-6, -1e-6))
+                                    validation=ValidationContract(
+                                        metric_contract.name, 1e-6, -1e-6,
+                                        unit=metric_contract.unit, direction=metric_contract.direction,
+                                        aggregation=metric_contract.aggregation))
         selected = discovery.next_plan(question, campaign.status(stages[phase])["remaining_ms"])
         if selected is None or selected["id"] != experiment:
             raise RuntimeError("requested experiment is not the highest-ranked affordable plan")
@@ -106,7 +121,8 @@ def main() -> None:
                                      expected_revision=before["sequence"], engineering=receipt, operator_key=key)
             discovery.bind_trial(question, experiment, trial)
             if phase == "final_holdout":
-                campaign.authorize_final(trial, key)
+                campaign.authorize_final(trial, key, rationale="public Gaussian v0.3 one-shot holdout",
+                                         require_sealed_split=True)
             advanced = discovery.advance(question, experiment, "gaussian-study-operator", key, digest(evaluator))
             result = {field: advanced[field] for field in
                       ("run", "charged_ms", "receipt", "decision", "disposition", "receipt_synced_file_mtime")}
@@ -129,6 +145,7 @@ def main() -> None:
     second = evaluate("search", follow_up, HALF_BLEND, .75)
     evaluate("search", "Invalid mesh negative control", INVALID, .6)
     promoted = next((row for row in reversed((first, second)) if row["result"]["disposition"] == "PROMOTED"), None)
+    proposition = None
     claim = None
     if promoted is not None:
         chosen = ANGLE if promoted is first else HALF_BLEND
@@ -138,14 +155,35 @@ def main() -> None:
             if heldout["verdict"] == "SUPPORTS":
                 supports = [validated["assessment"], heldout["assessment"]]
                 oppositions = [row["assessment"] for row in aggregate if row["verdict"] == "OPPOSES"]
+                heldout_inputs = campaign.inputs(heldout["feedback"]["trial"]).hashes
+                proposition = discovery.proposition(
+                    question,
+                    EmpiricalProposition(
+                        hypothesis=hypotheses[0],
+                        metric=metric_contract.name,
+                        unit=metric_contract.unit,
+                        direction=metric_contract.direction,
+                        aggregation=metric_contract.aggregation,
+                        quantifier="all_tested_paired_seeds",
+                        baseline=heldout_inputs["baseline"],
+                        candidate=heldout_inputs["candidate"],
+                        population=(stage_splits["validation"], stage_splits["final_holdout"]),
+                        threshold=1e-6,
+                        scope_bounds=("exact_scalar_gaussian", "explicit_midpoint", "fixed_nfe", "tested_scales"),
+                    ),
+                    supports,
+                    oppositions,
+                )
                 claim = discovery.claim(question, "RI experiment operator",
                     f"{promoted['proposal']} improved all observed paired final-holdout seeds over uniform time.",
                     plan["interpretation"], supports, oppositions,
                     assumptions=("Exact scalar Gaussian velocity", "Fixed explicit midpoint budget"),
-                    open_questions=("Transfer to learned velocity fields and multidimensional paths",))
+                    open_questions=("Transfer to learned velocity fields and multidimensional paths",),
+                    proposition=proposition)
     report = {"protocol_sha256": hashlib.sha256(study).hexdigest(), "question": question, "hypotheses": hypotheses,
-              "literature": sources, "claim": claim, "grant": grant, "experiments": aggregate,
-              "research_records": discovery.records(question), "next_plan": discovery.next_plan(question, 6000)}
+              "literature": sources, "proposition": proposition, "claim": claim, "grant": grant,
+              "experiments": aggregate, "research_records": discovery.records(question),
+              "next_plan": discovery.next_plan(question, 6000)}
     (work / "study-result.json").write_text(canonical(report), encoding="utf-8")
     print(canonical({"claim": claim, "phases": [(row["phase"], row["proposal"], row["verdict"]) for row in aggregate]}))
 

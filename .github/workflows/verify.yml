@@ -56,6 +56,7 @@ jobs:
       - run: python evaluation/fetch_ei.py
       - run: python evaluation/verify_git_isolation.py
       - run: python evaluation/science_quality.py
+      - run: python evaluation/science_benchmark.py
       - name: Replay the published synthetic Gaussian study
         run: |
           python examples/flow_discovery.py --work "$RUNNER_TEMP/ri-public-replay" --ewk work/ci-ei/ewk.py

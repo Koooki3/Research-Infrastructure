@@ -149,7 +149,8 @@ def _finalize_samples(campaigns: Campaigns, path: Path, run: str, key: bytes) ->
     last = samples[-1]
     raw = ExecutionReceipt(header["campaign"], header["trial"], run, header["generation"], inputs.hashes,
                            header["execution"], last["elapsed_ms"], observation,
-                           {"started_at": header["started_at"], "last_sample_observed_at": last["observed_at"]}).seal(key)
+                           {"started_at": header["started_at"], "last_sample_observed_at": last["observed_at"],
+                            "measured_samples_ms": float(last["elapsed_ms"])}).seal(key)
     _persist(path, canonical({"trial": header["trial"], "generation": header["generation"],
                              "token": header["token"], "receipt": raw.decode()}).encode())
     return None

@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass
 from enum import StrEnum
 from typing import Any, cast
 
-from .contracts import Decision, Protocol, RIError, canonical, digest, from_json, identity, integer
+from .contracts import Decision, MetricContract, Protocol, RIError, canonical, digest, from_json, identity, integer
 from .execution_contract import environment_id, evaluator_contract
 from .ledger import Ledger, required
 from .receipts import open_receipt, run_identity, validate_key, verified_decision
@@ -70,6 +70,28 @@ SCHEMA = {
         run TEXT NOT NULL UNIQUE REFERENCES campaign_runs)""",
     "artifact_dependencies": """(derived TEXT NOT NULL REFERENCES artifacts,
         source TEXT NOT NULL REFERENCES artifacts, CHECK(derived<>source), PRIMARY KEY(derived, source))""",
+    "campaign_metric_contracts": """(campaign TEXT PRIMARY KEY REFERENCES campaigns,
+        name TEXT NOT NULL, unit TEXT NOT NULL,
+        direction TEXT NOT NULL CHECK(direction IN ('min','max')),
+        aggregation TEXT NOT NULL CHECK(aggregation IN
+            ('min_paired_signed_effect','mean_paired_signed_effect','median_paired_signed_effect')))""",
+    "frozen_splits": """(id TEXT PRIMARY KEY, family TEXT NOT NULL, split_name TEXT NOT NULL,
+        dataset TEXT NOT NULL REFERENCES artifacts, seeds TEXT NOT NULL, sample_ids TEXT,
+        generator TEXT, authority TEXT NOT NULL, sealed INTEGER NOT NULL CHECK(sealed IN (0,1)))""",
+    "campaign_splits": """(campaign TEXT PRIMARY KEY REFERENCES campaigns,
+        split_id TEXT NOT NULL REFERENCES frozen_splits)""",
+    "final_authorization_revocations": """(authorization TEXT PRIMARY KEY,
+        reason TEXT NOT NULL, revoked_at REAL NOT NULL)""",
+    "confirmatory_authorizations": """(id TEXT PRIMARY KEY, question TEXT NOT NULL REFERENCES questions,
+        split_id TEXT NOT NULL UNIQUE REFERENCES frozen_splits,
+        trial TEXT NOT NULL UNIQUE REFERENCES campaign_proposals,
+        policy TEXT NOT NULL, study_version INTEGER NOT NULL CHECK(study_version >= 1),
+        rationale TEXT NOT NULL)""",
+    "confirmatory_access": """(authorization TEXT PRIMARY KEY REFERENCES confirmatory_authorizations(id),
+        run TEXT NOT NULL UNIQUE REFERENCES campaign_runs)""",
+    "campaign_public_feedback": """(run TEXT PRIMARY KEY REFERENCES campaign_runs,
+        campaign TEXT NOT NULL REFERENCES campaigns, trial TEXT NOT NULL REFERENCES campaign_proposals,
+        artifact TEXT NOT NULL REFERENCES artifacts)""",
 }
 
 
@@ -112,9 +134,9 @@ class Campaigns:
         self.ledger = ledger
 
     def initialize(self) -> None:
-        """Install an additive schema without rewriting v0.1 rows or evidence."""
+        """Install an additive schema without rewriting v0.1-v0.4 rows or evidence."""
         with self.ledger.transaction() as db:
-            if db.execute("PRAGMA user_version").fetchone()[0] == 2:
+            if db.execute("PRAGMA user_version").fetchone()[0] == 3:
                 return
             for table, columns in SCHEMA.items():
                 db.execute(f"CREATE TABLE IF NOT EXISTS {table} {columns}")
@@ -122,7 +144,55 @@ class Campaigns:
                     db.execute(f"""CREATE TRIGGER IF NOT EXISTS {table}_{op} BEFORE {op} ON {table}
                                    BEGIN SELECT RAISE(ABORT, 'append-only campaign record'); END""")
             db.execute("CREATE INDEX IF NOT EXISTS campaign_proposal_campaign ON campaign_proposals(campaign)")
-            db.execute("PRAGMA user_version = 2")
+            db.execute("PRAGMA user_version = 3")
+
+    def register_split(self, key: bytes, *, family: str, split_name: str, dataset: bytes,
+                       seeds: tuple[int, ...], sample_ids: tuple[str, ...] | None = None,
+                       generator: str | None = None, sealed: bool = True) -> str:
+        """Freeze an operator-owned dataset/generator/sample split identity."""
+        self.initialize()
+        authority = validate_key(key)
+        family = required(family)
+        split_name = required(split_name)
+        from_json(dataset)
+        if not 2 <= len(seeds) <= 64:
+            raise RIError("provide 2 to 64 distinct seeds")
+        parsed_seeds = tuple(sorted(integer(seed, 0, 2**32 - 1) for seed in seeds))
+        if len(set(parsed_seeds)) != len(parsed_seeds):
+            raise RIError("seeds must be distinct")
+        parsed_samples: tuple[str, ...] | None = None
+        if sample_ids is not None:
+            cleaned = tuple(sorted(required(item) for item in sample_ids))
+            if not cleaned or len(set(cleaned)) != len(cleaned):
+                raise RIError("sample_ids must be non-empty and distinct")
+            parsed_samples = cleaned
+        parsed_generator = None if generator is None else required(generator)
+        sealed_flag = 1 if sealed else 0
+        with self.ledger.transaction() as db:
+            data_id = self.ledger._put(db, dataset)
+            if sealed:
+                self._classify(db, data_id, list(Sensitivity).index(Sensitivity.RESTRICTED))
+            split_id = identity(["frozen-split-v1", family, split_name, data_id, list(parsed_seeds),
+                                 None if parsed_samples is None else list(parsed_samples),
+                                 parsed_generator, sealed_flag])
+            existing = db.execute("SELECT * FROM frozen_splits WHERE id=?", (split_id,)).fetchone()
+            if existing is not None:
+                if not hmac.compare_digest(existing["authority"], authority):
+                    raise RIError("incorrect research authority")
+                return split_id
+            for row in db.execute("SELECT * FROM frozen_splits"):
+                other_seeds = tuple(from_json(row["seeds"]))
+                other_samples = None if row["sample_ids"] is None else tuple(from_json(row["sample_ids"]))
+                if row["family"] == family and not set(parsed_seeds).isdisjoint(other_seeds):
+                    raise RIError("split overlaps an already registered split in the same family")
+                if (parsed_samples is not None and other_samples is not None
+                        and not set(parsed_samples).isdisjoint(other_samples)):
+                    raise RIError("split overlaps already registered sample identifiers")
+            db.execute("INSERT INTO frozen_splits VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                       (split_id, family, split_name, data_id, canonical(list(parsed_seeds)),
+                        None if parsed_samples is None else canonical(list(parsed_samples)),
+                        parsed_generator, authority, sealed_flag))
+            return split_id
 
     def authorize(self, key: bytes, *, budget_ms: int, deadline: int, purpose: str) -> str:
         """Create an operator-owned resource account; proposals never carry this credential."""
@@ -212,11 +282,15 @@ class Campaigns:
                initial: bytes, key: bytes, budget_ms: int, deadline: int,
                sensitivity: Sensitivity = Sensitivity.PRIVATE, parent: str | None = None,
                reason: str = "initial campaign", grant: str | None = None,
-               data_purpose: DataPurpose = DataPurpose.SEARCH, git_candidate: bool = False) -> str:
+               data_purpose: DataPurpose = DataPurpose.SEARCH, git_candidate: bool = False,
+               metric: MetricContract | None = None, split_id: str | None = None) -> str:
         self.initialize()
         protocol = Protocol.parse(asdict(protocol))
         initial = validate_config(initial)
         from_json(dataset)
+        parsed_metric = None if metric is None else MetricContract.parse(metric)
+        if parsed_metric is not None and parsed_metric.direction != protocol.direction:
+            raise RIError("metric contract direction must match the frozen protocol direction")
         limit = integer(budget_ms, protocol.timeout_seconds * 1000, 86_400_000)
         deadline = integer(deadline, 1, 2**53 - 1)
         authority = validate_key(key)
@@ -246,6 +320,14 @@ class Campaigns:
             self._attach_grant(db, hypothesis, authority, limit, deadline, grant)
             evaluator_id, data_id, initial_id = (self.ledger._put(db, content) for content in
                                                   (evaluator, dataset, initial))
+            if split_id is not None:
+                split_row = db.execute("SELECT * FROM frozen_splits WHERE id=?", (split_id,)).fetchone()
+                if split_row is None:
+                    raise RIError("unknown frozen split")
+                if not hmac.compare_digest(split_row["authority"], authority):
+                    raise RIError("incorrect research authority for frozen split")
+                if split_row["dataset"] != data_id or tuple(from_json(split_row["seeds"])) != protocol.seeds:
+                    raise RIError("campaign dataset or seeds do not match the frozen split")
             grant_row = self._grant(db, hypothesis)
             assert grant_row is not None
             self._bind_data_role(db, grant_row["id"], data_id, data_purpose, protocol.seeds)
@@ -265,6 +347,12 @@ class Campaigns:
                 existing = self._git_policy(db, campaign)
                 if git_spec != (None if existing is None else tuple(existing)[1:]):
                     raise RIError("candidate policy is frozen")
+                existing_metric = self._metric_contract(db, campaign)
+                if parsed_metric is not None and existing_metric != parsed_metric.as_dict():
+                    raise RIError("campaign metric contract is frozen")
+                existing_split = self._campaign_split_id(db, campaign)
+                if split_id is not None and existing_split != split_id:
+                    raise RIError("campaign split identity is frozen")
                 return campaign
             if deadline <= self.ledger.clock():
                 raise RIError("campaign deadline must be in the future")
@@ -273,6 +361,12 @@ class Campaigns:
             db.execute("INSERT INTO campaign_data_purposes VALUES (?, ?)", (campaign, data_purpose))
             if git_spec is not None:
                 db.execute("INSERT INTO campaign_git_policies VALUES (?, ?, ?, ?)", (campaign, *git_spec))
+            if parsed_metric is not None:
+                db.execute("INSERT INTO campaign_metric_contracts VALUES (?, ?, ?, ?, ?)",
+                           (campaign, parsed_metric.name, parsed_metric.unit,
+                            parsed_metric.direction, parsed_metric.aggregation))
+            if split_id is not None:
+                db.execute("INSERT INTO campaign_splits VALUES (?, ?)", (campaign, split_id))
         return campaign
 
     def propose(self, campaign: str, candidate: bytes, rationale: str, *, expected: str,
@@ -367,9 +461,11 @@ class Campaigns:
             return RunInputs(row["id"], Protocol.parse(from_json(row["protocol"])), hashes, assets,
                              None if policy is None else from_json(policy["provider"]))
 
-    def authorize_final(self, trial: str, key: bytes) -> str:
-        """Freeze one operator-approved final evaluation for the research question."""
+    def authorize_final(self, trial: str, key: bytes, *, rationale: str = "initial final evaluation",
+                        require_sealed_split: bool = False) -> str:
+        """Freeze one operator-approved final or confirmatory evaluation."""
         self.initialize()
+        rationale = required(rationale)
         with self.ledger.transaction() as db:
             proposal = self._get_trial(db, trial)
             campaign = self._get_campaign(db, proposal["campaign"])
@@ -379,46 +475,163 @@ class Campaigns:
                 raise RIError("final evaluation authorization requires a holdout trial")
             question = db.execute("SELECT question FROM hypotheses WHERE id=?",
                                   (campaign["hypothesis"],)).fetchone()[0]
+            split_row = self._campaign_split(db, campaign["id"])
+            sealed_split = split_row is not None and int(split_row["sealed"]) == 1
+            if require_sealed_split and not sealed_split:
+                raise RIError("sealed final holdout requires an operator-registered sealed split")
             manifest = self._split_manifest(db, campaign)
             split = identity(["final-evaluation-split-v1", from_json(manifest[0]), manifest[1]])
             policy = identity(["final-evaluation-policy-v1", campaign["protocol_id"],
                                proposal["baseline"], proposal["candidate"]])
             authorization = identity(["final-evaluation-v1", question, split, policy])
-            previous = db.execute("""SELECT trial, id FROM final_evaluation_authorizations
-                WHERE question=? OR split=?""", (question, split)).fetchall()
+            existing_conf = db.execute("""SELECT id, trial FROM confirmatory_authorizations
+                WHERE trial=?""", (trial,)).fetchone()
+            if existing_conf is not None:
+                if db.execute("SELECT 1 FROM final_authorization_revocations WHERE authorization=?",
+                              (existing_conf["id"],)).fetchone():
+                    raise RIError("final evaluation authorization was revoked for this trial")
+                return str(existing_conf["id"])
+            previous = db.execute("""SELECT a.trial, a.id,
+                EXISTS(SELECT 1 FROM final_authorization_revocations r WHERE r.authorization=a.id) AS revoked
+                FROM final_evaluation_authorizations a
+                WHERE a.question=? OR a.split=?""", (question, split)).fetchall()
             if previous:
-                if len(previous) == 1 and tuple(previous[0]) == (trial, authorization):
+                if (len(previous) == 1 and (previous[0]["trial"], previous[0]["id"]) == (trial, authorization)
+                        and not previous[0]["revoked"]):
                     return authorization
-                raise RIError("final evaluation authorization already frozen for this question or split")
+                same_split = db.execute("""SELECT 1 FROM final_evaluation_authorizations a
+                    LEFT JOIN final_authorization_revocations r ON r.authorization=a.id
+                    WHERE a.split=? AND r.authorization IS NULL""", (split,)).fetchone()
+                if same_split is not None or not sealed_split:
+                    raise RIError("final evaluation authorization already frozen for this question or split")
             if self._reserved_final_overlap(db, manifest):
                 raise RIError("final evaluation authorization overlaps an already reserved split")
-            # Historical final leases and prior exposure still spend the split.
             prior_runs = db.execute("""SELECT c.*, h.question, COALESCE(d.purpose, 'SEARCH') AS purpose FROM campaigns c
                 LEFT JOIN campaign_data_purposes d ON d.campaign=c.id JOIN hypotheses h ON h.id=c.hypothesis
                 WHERE EXISTS (SELECT 1 FROM campaign_proposals p
                     JOIN campaign_runs r ON r.trial=p.id WHERE p.campaign=c.id)""").fetchall()
-            if any((row["question"] == question and row["purpose"] == DataPurpose.FINAL_HOLDOUT)
-                   or self._overlapping_split(manifest, self._split_manifest(db, row)) for row in prior_runs):
+            if any(self._overlapping_split(manifest, self._split_manifest(db, row)) for row in prior_runs):
                 raise RIError("final evaluation authorization cannot reopen a historical holdout")
-            db.execute("INSERT INTO final_evaluation_authorizations VALUES (?, ?, ?, ?, ?)",
-                       (question, split, trial, policy, authorization))
-            return authorization
+            historical_same_q = any(row["question"] == question and row["purpose"] == DataPurpose.FINAL_HOLDOUT
+                                    for row in prior_runs)
+            if historical_same_q and not sealed_split:
+                raise RIError("final evaluation authorization cannot reopen a historical holdout")
+            if not previous:
+                db.execute("INSERT INTO final_evaluation_authorizations VALUES (?, ?, ?, ?, ?)",
+                           (question, split, trial, policy, authorization))
+                if split_row is not None:
+                    db.execute("INSERT INTO confirmatory_authorizations VALUES (?, ?, ?, ?, ?, ?, ?)",
+                               (authorization, question, split_row["id"], trial, policy, 1, rationale))
+                return authorization
+            assert split_row is not None
+            if db.execute("SELECT 1 FROM confirmatory_authorizations WHERE split_id=?",
+                          (split_row["id"],)).fetchone():
+                raise RIError("final evaluation authorization already frozen for this question or split")
+            prior_versions = int(db.execute("""SELECT COUNT(*) FROM confirmatory_authorizations
+                WHERE question=?""", (question,)).fetchone()[0])
+            study_version = max(2, prior_versions + 1)
+            conf_id = identity(["confirmatory-evaluation-v1", question, split_row["id"], policy, study_version])
+            db.execute("INSERT INTO confirmatory_authorizations VALUES (?, ?, ?, ?, ?, ?, ?)",
+                       (conf_id, question, split_row["id"], trial, policy, study_version, rationale))
+            return conf_id
 
-    def _split_manifest(self, db: sqlite3.Connection, campaign: sqlite3.Row) -> tuple[str, tuple[int, ...]]:
-        protocol = Protocol.parse(from_json(campaign["protocol"]))
-        return canonical(from_json(self.ledger._read(db, campaign["dataset"]))), protocol.seeds
+    def revoke_final_authorization(self, authorization: str, key: bytes, reason: str) -> dict[str, Any]:
+        """Revoke an unused final evaluation authorization; consumed authorizations stay permanently spent."""
+        self.initialize()
+        reason = required(reason)
+        with self.ledger.transaction() as db:
+            legacy = db.execute("SELECT trial FROM final_evaluation_authorizations WHERE id=?",
+                                (authorization,)).fetchone()
+            conf = db.execute("SELECT trial FROM confirmatory_authorizations WHERE id=?",
+                              (authorization,)).fetchone()
+            target = conf or legacy
+            if target is None:
+                raise RIError("unknown final evaluation authorization")
+            proposal = self._get_trial(db, target["trial"])
+            campaign = self._get_campaign(db, proposal["campaign"])
+            self._authority(campaign, key)
+            if (db.execute("SELECT 1 FROM final_evaluation_access WHERE authorization=?", (authorization,)).fetchone()
+                    or db.execute("SELECT 1 FROM confirmatory_access WHERE authorization=?",
+                                  (authorization,)).fetchone()):
+                raise RIError("consumed final evaluation authorization cannot be revoked")
+            existing = db.execute("SELECT * FROM final_authorization_revocations WHERE authorization=?",
+                                  (authorization,)).fetchone()
+            if existing is not None:
+                if existing["reason"] == reason:
+                    return dict(existing)
+                raise RIError("final evaluation authorization is already revoked")
+            now = self.ledger.clock()
+            db.execute("INSERT INTO final_authorization_revocations VALUES (?, ?, ?)", (authorization, reason, now))
+            return {"authorization": authorization, "reason": reason, "revoked_at": now}
+
+    def _campaign_split_id(self, db: sqlite3.Connection, campaign: str) -> str | None:
+        if not has_table(db, "campaign_splits"):
+            return None
+        row = db.execute("SELECT split_id FROM campaign_splits WHERE campaign=?", (campaign,)).fetchone()
+        return None if row is None else str(row["split_id"])
+
+    def _campaign_split(self, db: sqlite3.Connection, campaign: str) -> sqlite3.Row | None:
+        split_id = self._campaign_split_id(db, campaign)
+        if split_id is None or not has_table(db, "frozen_splits"):
+            return None
+        return cast(sqlite3.Row | None, db.execute("SELECT * FROM frozen_splits WHERE id=?", (split_id,)).fetchone())
 
     @staticmethod
-    def _overlapping_split(first: tuple[str, tuple[int, ...]], second: tuple[str, tuple[int, ...]]) -> bool:
+    def _metric_contract(db: sqlite3.Connection, campaign: str) -> dict[str, str] | None:
+        if not has_table(db, "campaign_metric_contracts"):
+            return None
+        row = db.execute("SELECT name, unit, direction, aggregation FROM campaign_metric_contracts WHERE campaign=?",
+                         (campaign,)).fetchone()
+        return None if row is None else dict(row)
+
+    def _split_manifest(self, db: sqlite3.Connection, campaign: sqlite3.Row
+                        ) -> tuple[str, tuple[int, ...], str, str | None, tuple[str, ...] | None]:
+        protocol = Protocol.parse(from_json(campaign["protocol"]))
+        split_row = self._campaign_split(db, campaign["id"])
+        family = None if split_row is None else str(split_row["family"])
+        sample_ids = (None if split_row is None or split_row["sample_ids"] is None
+                      else tuple(str(item) for item in from_json(split_row["sample_ids"])))
+        return (canonical(from_json(self.ledger._read(db, campaign["dataset"]))),
+                protocol.seeds, str(campaign["evaluator"]), family, sample_ids)
+
+    @staticmethod
+    def _overlapping_split(
+        first: tuple[str, tuple[int, ...], str, str | None, tuple[str, ...] | None],
+        second: tuple[str, tuple[int, ...], str, str | None, tuple[str, ...] | None],
+    ) -> bool:
+        if first[4] is not None and second[4] is not None and not set(first[4]).isdisjoint(second[4]):
+            return True
+        if first[3] is not None and second[3] is not None:
+            if first[3] == second[3] and not set(first[1]).isdisjoint(second[1]):
+                return True
+            return first[0] == second[0] and not set(first[1]).isdisjoint(second[1])
+        if first[2] == second[2] and not set(first[1]).isdisjoint(second[1]):
+            return True
         return first[0] == second[0] and not set(first[1]).isdisjoint(second[1])
 
-    def _reserved_final_overlap(self, db: sqlite3.Connection, manifest: tuple[str, tuple[int, ...]],
-                                except_order: int | None = None) -> bool:
-        reservations = db.execute("""SELECT c.* FROM final_evaluation_authorizations a
+    def _reserved_final_overlap(
+        self, db: sqlite3.Connection,
+        manifest: tuple[str, tuple[int, ...], str, str | None, tuple[str, ...] | None],
+        except_auth: str | None = None,
+        except_order: int | None = None,
+    ) -> bool:
+        revoked_join = ("LEFT JOIN final_authorization_revocations rev ON rev.authorization=a.id"
+                        if has_table(db, "final_authorization_revocations") else "")
+        revoked_where = "AND rev.authorization IS NULL" if revoked_join else ""
+        reservations = list(db.execute(f"""SELECT c.* FROM final_evaluation_authorizations a
             LEFT JOIN final_evaluation_access used ON used.authorization=a.id
+            {revoked_join}
             JOIN campaign_proposals p ON p.id=a.trial JOIN campaigns c ON c.id=p.campaign
-            WHERE :own IS NULL OR (a.rowid<>:own AND (a.rowid<:own OR used.run IS NOT NULL))""",
-                                  {"own": except_order})
+            WHERE (:own IS NULL OR (a.rowid<>:own AND (a.rowid<:own OR used.run IS NOT NULL)))
+              AND (:auth IS NULL OR a.id<>:auth)
+              {revoked_where}""", {"own": except_order, "auth": except_auth}))
+        if has_table(db, "confirmatory_authorizations"):
+            reservations.extend(db.execute(f"""SELECT c.* FROM confirmatory_authorizations a
+                LEFT JOIN confirmatory_access used ON used.authorization=a.id
+                {revoked_join}
+                JOIN campaign_proposals p ON p.id=a.trial JOIN campaigns c ON c.id=p.campaign
+                WHERE (:auth IS NULL OR a.id<>:auth)
+                  {revoked_where}""", {"auth": except_auth}))
         return any(self._overlapping_split(manifest, self._split_manifest(db, row)) for row in reservations)
 
     def acquire(self, trial: str, worker: str, execution: dict[str, str], key: bytes,
@@ -467,13 +680,24 @@ class Campaigns:
             if reserve > grant["budget_ms"] - grant_reserved - grant_charged:
                 raise RIError("research grant budget exhausted")
             authorization = None
+            confirmatory = None
             if self._data_purpose(db, row["id"]) == DataPurpose.FINAL_HOLDOUT:
                 authorization = db.execute("""SELECT a.id, a.rowid AS ordinal FROM final_evaluation_authorizations a
                     LEFT JOIN final_evaluation_access used ON used.authorization=a.id
-                    WHERE a.trial=? AND used.run IS NULL""", (trial,)).fetchone()
-                if authorization is None or reproduce is not None:
+                    LEFT JOIN final_authorization_revocations rev ON rev.authorization=a.id
+                    WHERE a.trial=? AND used.run IS NULL AND rev.authorization IS NULL""", (trial,)).fetchone()
+                if has_table(db, "confirmatory_authorizations"):
+                    confirmatory = db.execute("""SELECT a.id FROM confirmatory_authorizations a
+                        LEFT JOIN confirmatory_access used ON used.authorization=a.id
+                        LEFT JOIN final_authorization_revocations rev ON rev.authorization=a.id
+                        WHERE a.trial=? AND used.run IS NULL AND rev.authorization IS NULL""", (trial,)).fetchone()
+                active_auth = authorization["id"] if authorization is not None else (
+                    confirmatory["id"] if confirmatory is not None else None)
+                if active_auth is None or reproduce is not None:
                     raise RIError("final evaluation authorization is missing or already consumed")
-                if self._reserved_final_overlap(db, self._split_manifest(db, row), authorization["ordinal"]):
+                ordinal = authorization["ordinal"] if authorization is not None else None
+                if self._reserved_final_overlap(db, self._split_manifest(db, row),
+                                                except_auth=active_auth, except_order=ordinal):
                     raise RIError("final evaluation authorization overlaps an earlier reserved or spent split")
             elif self._reserved_final_overlap(db, self._split_manifest(db, row)):
                 raise RIError("final evaluation authorization forbids access through a different purpose")
@@ -499,6 +723,8 @@ class Campaigns:
                         canonical(execution), now + spec.timeout_seconds + 5, reserve))
             if authorization is not None:
                 db.execute("INSERT INTO final_evaluation_access VALUES (?, ?)", (authorization[0], run_id))
+            if confirmatory is not None:
+                db.execute("INSERT INTO confirmatory_access VALUES (?, ?)", (confirmatory[0], run_id))
             return RunLease(run_id, trial, generation, token)
 
     def settle(self, lease: RunLease, receipt: bytes, key: bytes) -> dict[str, Any]:
@@ -674,9 +900,13 @@ class Campaigns:
                     "decision_layer": "TRIAL_RULE_ONLY", "search_environment": row["search_environment"],
                     "reproduction_policy": "EXACT_PAIRED_SCORES_AND_DECISION",
                     "data_purpose": self._data_purpose(db, campaign),
+                    "metric_contract": self._metric_contract(db, campaign),
+                    "split_id": self._campaign_split_id(db, campaign),
                     "budget_ms": row["budget_ms"], "reserved_ms": reserved, "charged_ms": charged,
                     "remaining_ms": remaining, "history": history, "engineering": engineering,
-                    "budget_policy": "SOFT_WALL_TIME", "grant": grant_summary}
+                    "budget_policy": "SOFT_WALL_TIME",
+                    "timing_model": "SOFT_WALL_TIME_SAMPLE_BOUNDED",
+                    "grant": grant_summary}
 
     def evidence(self, trial: str, run: str, key: bytes) -> dict[str, Any]:
         inputs = self.inputs(trial)
@@ -697,11 +927,20 @@ class Campaigns:
                 raise RIError("receipt no longer matches the recorded experiment")
             times = (db.execute("SELECT settled_at, promotion_recorded_at FROM campaign_run_times WHERE run=?",
                                 (run,)).fetchone() if has_table(db, "campaign_run_times") else None)
+            timing: dict[str, Any] = {**(claim.get("timing") or {}), **(dict(times) if times is not None else {})}
+            timing.setdefault("measured_samples_ms", claim["elapsed_ms"])
+            if (isinstance(timing.get("started_at"), (int, float))
+                    and isinstance(timing.get("settled_at"), (int, float))
+                    and timing["settled_at"] >= timing["started_at"]):
+                timing["settled_wall_ms"] = round((timing["settled_at"] - timing["started_at"]) * 1000, 3)
+            timing["timing_model"] = "SOFT_WALL_TIME_SAMPLE_BOUNDED"
             # Raw evaluator stdout/stderr can contain restricted information.
             return {"receipt": artifact, "trial": trial, "run": run,
                     "execution": claim["execution"], "elapsed_ms": claim["elapsed_ms"],
                     "provenance": "AUTHENTICATED_EXECUTION",
-                    "timing": {**(claim.get("timing") or {}), **(dict(times) if times is not None else {})},
+                    "metric_contract": self._metric_contract(db, inputs.campaign),
+                    "split_id": self._campaign_split_id(db, inputs.campaign),
+                    "timing": timing,
                     "reproduction": "MATCHED_PRIOR_RUN" if result["disposition"] == "REPRODUCED" else None,
                     "decision": result["decision"],
                     "disposition": "LATE_EVIDENCE_ONLY" if result["late_receipt"] else result["disposition"]}
@@ -745,9 +984,40 @@ class Campaigns:
                        if effects else None)
             return {"trial": trial, "run": run, "purpose": purpose, "changed_fields": changed,
                     "candidate_diff": candidate_diff,
+                    "metric_contract": self._metric_contract(db, campaign["id"]),
+                    "split_id": self._campaign_split_id(db, campaign["id"]),
                     "signed_effect": summary, "outcome": observation["outcome"],
                     "disposition": evidence["disposition"], "elapsed_ms": evidence["elapsed_ms"],
+                    "timing_model": "SOFT_WALL_TIME_SAMPLE_BOUNDED",
                     "open_question": "Does the observed effect generalize across independent validation systems?"}
+
+    def publish_public_feedback(self, trial: str, run: str, key: bytes) -> str:
+        """Operator publishes a sanitized public feedback summary for least-privilege Agent reads."""
+        self.initialize()
+        summary = self.research_feedback(trial, run, key, public=True)
+        evidence = self.evidence(trial, run, key)
+        with self.ledger.transaction() as db:
+            proposal = self._get_trial(db, trial)
+            campaign = self._get_campaign(db, proposal["campaign"])
+            self._require_public(db, campaign, proposal["baseline"], proposal["candidate"], evidence["receipt"])
+            artifact = self.ledger._put(db, canonical(summary).encode())
+            self._derive(db, campaign, proposal, artifact, evidence["receipt"])
+            db.execute("INSERT INTO campaign_public_feedback VALUES (?, ?, ?, ?) ON CONFLICT(run) DO NOTHING",
+                       (run, campaign["id"], trial, artifact))
+            return artifact
+
+    def public_feedback(self, run: str) -> dict[str, Any]:
+        """Read an operator-published public feedback summary without requiring an operator key."""
+        with self.ledger.transaction(write=False) as db:
+            if not has_table(db, "campaign_public_feedback"):
+                raise RIError("no public feedback published for this run")
+            row = db.execute("SELECT * FROM campaign_public_feedback WHERE run=?", (run,)).fetchone()
+            if row is None:
+                raise RIError("no public feedback published for this run")
+            campaign = self._get_campaign(db, row["campaign"])
+            proposal = self._get_trial(db, row["trial"])
+            self._require_public(db, campaign, proposal["baseline"], proposal["candidate"], row["artifact"])
+            return cast(dict[str, Any], from_json(self.ledger._read(db, row["artifact"])))
 
     @staticmethod
     def _data_purpose(db: sqlite3.Connection, campaign: str) -> DataPurpose:

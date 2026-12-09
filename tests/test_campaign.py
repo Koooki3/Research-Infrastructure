@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from ri.campaign import Campaigns, DataPurpose, Sensitivity
 from ri.campaign_runner import execute, recover
-from ri.contracts import Protocol, RIError, canonical, digest, from_json
+from ri.contracts import MetricContract, Protocol, RIError, canonical, digest, from_json
 from ri.discovery import Discovery, ResearchPlan, ValidationContract
 from ri.execution_contract import environment_id, evaluator_contract
 from ri.ledger import Ledger
@@ -48,13 +48,14 @@ class CampaignTests(unittest.TestCase):
         alternative = self.ledger.hypothesis(question, "Alternative score mechanism", "Decline", "Other mechanism")
         alternative_campaign = self.campaigns.create(
             alternative, self.protocol, evaluator=self.evaluator, dataset=b"0", initial=self.initial,
-            budget_ms=4000, deadline=2000, key=self.key)
+            budget_ms=4000, deadline=2000, key=self.key,
+            metric=MetricContract("score", "points", self.protocol.direction))
         study = Discovery(self.ledger)
 
         def plan(hypothesis, label, information):
             return study.plan(question, ResearchPlan(hypothesis, label, "Paired score margin", "pilot",
                                                      information, .9, 2000),
-                              validation=ValidationContract("score", 2, -2))
+                              validation=ValidationContract("score", 2, -2, unit="points", direction="max"))
 
         first = plan(self.hypothesis, "Probe the leading intervention", .9)
         second = plan(alternative, "Probe the rival mechanism", .6)
@@ -99,7 +100,7 @@ class CampaignTests(unittest.TestCase):
         study = Discovery(self.ledger)
         trial = self.propose(4)
         plan = study.plan(question, ResearchPlan(self.hypothesis, "Test dose", "Score", "pilot", .9, .9, 2000),
-                          validation=ValidationContract("score", 2, -2))
+                          validation=ValidationContract("score", 2, -2, unit="points", direction="max"))
         study.bind_trial(question, plan, trial)
         original = self.acquire(trial)
         digest_value = digest(self.evaluator)
@@ -120,7 +121,8 @@ class CampaignTests(unittest.TestCase):
         study = Discovery(self.ledger)
         trial = self.propose(4)
         plan = study.plan(question, ResearchPlan(self.hypothesis, "Check ledger recovery", "Score", "pilot", .9, .9,
-                                                 2000), validation=ValidationContract("score", 2, -2))
+                                                 2000),
+                          validation=ValidationContract("score", 2, -2, unit="points", direction="max"))
         study.bind_trial(question, plan, trial)
         lease = self.acquire(trial)
         self.campaigns.settle(lease, self.receipt(lease), self.key)
@@ -137,7 +139,8 @@ class CampaignTests(unittest.TestCase):
         study = Discovery(self.ledger)
         trial = self.propose(4, campaign)
         plan = study.plan(question, ResearchPlan(self.hypothesis, "Fence repeated recovery", "Score", "pilot",
-                                                 .9, .9, 2000), validation=ValidationContract("score", 2, -2))
+                                                 .9, .9, 2000),
+                          validation=ValidationContract("score", 2, -2, unit="points", direction="max"))
         study.bind_trial(question, plan, trial)
         first = self.acquire(trial)
         self.now += 8
@@ -165,7 +168,8 @@ class CampaignTests(unittest.TestCase):
         study = Discovery(self.ledger)
         trial = self.propose(4)
         plan = study.plan(question, ResearchPlan(self.hypothesis, "Recover late evidence", "Score", "pilot", .9, .9,
-                                                 2000), validation=ValidationContract("score", 2, -2))
+                                                 2000),
+                          validation=ValidationContract("score", 2, -2, unit="points", direction="max"))
         study.bind_trial(question, plan, trial)
         expired = self.acquire(trial)
         receipt = self.receipt(expired)
@@ -200,8 +204,9 @@ class CampaignTests(unittest.TestCase):
 
     def make_campaign(self, **kwargs):
         protocol = kwargs.pop("protocol", self.protocol)
+        metric = kwargs.pop("metric", MetricContract("score", "points", protocol.direction))
         config = {"key": self.key, "evaluator": self.evaluator, "dataset": b"0", "initial": self.initial,
-                  "budget_ms": 6000, "deadline": 2000, **kwargs}
+                  "budget_ms": 6000, "deadline": 2000, "metric": metric, **kwargs}
         return self.campaigns.create(self.hypothesis, protocol, **config)
 
     def propose(self, value, campaign=None):
@@ -434,7 +439,7 @@ def score(config, dataset, seed):
         self.campaigns.initialize()
         self.assertEqual(before, self.campaigns.evidence(trial, run, self.key))
         with self.ledger.transaction(write=False) as db:
-            self.assertEqual(2, db.execute("PRAGMA user_version").fetchone()[0])
+            self.assertEqual(3, db.execute("PRAGMA user_version").fetchone()[0])
         with self.assertRaisesRegex(RIError, "historical holdout"):
             self.campaigns.authorize_final(trial, self.key)
 
@@ -445,7 +450,7 @@ def score(config, dataset, seed):
         alternative = self.ledger.hypothesis(question, "Other prediction", "Other falsifier", "Other mechanism")
         def plan(hypothesis, task):
             return discovery.plan(question, ResearchPlan(hypothesis, task, "Paired effect", "pilot", .9, .8, 2000),
-                                  validation=ValidationContract("fixture score", 2, -2))
+                                  validation=ValidationContract("score", 2, -2, unit="points", direction="max"))
 
         trial = self.propose(1)
         with self.assertRaisesRegex(RIError, "trial hypothesis does not match"):
@@ -483,7 +488,7 @@ def score(config, dataset, seed):
 
         def assess(label, value, verdict):
             plan = discovery.plan(question, ResearchPlan(self.hypothesis, label, "Paired effect", "pilot", .9, .8, 2000),
-                                  validation=ValidationContract("fixture score", 2, -2))
+                                  validation=ValidationContract("score", 2, -2, unit="points", direction="max"))
             trial = self.propose(value)
             discovery.bind_trial(question, plan, trial)
             lease = self.acquire(trial)

@@ -19,7 +19,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="package-", dir=work) as directory:
         folder = Path(directory)
         env = dict(os.environ, TMP=str(folder), TEMP=str(folder), TMPDIR=str(folder),
-                   PIP_DISABLE_PIP_VERSION_CHECK="1", PIP_NO_INDEX="1")
+                   PIP_DISABLE_PIP_VERSION_CHECK="1", PIP_NO_INDEX="1", PIP_NO_CACHE_DIR="1")
         env.pop("PYTHONPATH", None)
         call([sys.executable, "-m", "pip", "wheel", "--no-build-isolation", "--no-deps",
               "--wheel-dir", str(folder), str(ROOT)], folder, env)

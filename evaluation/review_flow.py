@@ -47,7 +47,8 @@ def main() -> None:
     ticket = review / "request.json"
     if args.record_trace:
         request = from_json(ticket.read_bytes())
-        record(ledger, study["question"], request, args.record_trace, review)
+        record(ledger, study["question"], request, args.record_trace, review,
+               trace_origin="SUPPLIED_TRACE_FILE", trust_boundary="EXTERNAL_SUPPLIED_TRACE")
         return
     if args.mechanisms:
         follow_up = json.loads(args.mechanisms.read_bytes())
@@ -91,11 +92,18 @@ def main() -> None:
                         "--ignore-user-config", "--skip-git-repo-check", "--ephemeral", "--model", "gpt-6.2-astra",
                         "--sandbox", "read-only", "-C", fixture, "--json", "-"], cwd=fixture,
                        input=prompt.encode(), stdout=out, stderr=err, check=True, timeout=120)
-    record(ledger, study["question"], request, trace, review)
+    record(ledger, study["question"], request, trace, review,
+           trace_origin="OPERATOR_CAPTURED_CLI", model="gpt-6.2-astra",
+           trust_boundary="OPERATOR_LOCAL_CODEX_READONLY")
 
 
-def record(ledger: Discovery, question: str, request: dict, trace: Path, review: Path) -> None:
-    identifier = ledger.record_review_trace(question, request["id"], request["packet"], trace.read_bytes())
+def record(ledger: Discovery, question: str, request: dict, trace: Path, review: Path, *,
+           trace_origin: str = "SUPPLIED_TRACE_FILE", model: str | None = None,
+           trust_boundary: str = "UNVERIFIED_EXTERNAL_TRACE") -> None:
+    identifier = ledger.record_review_trace(
+        question, request["id"], request["packet"], trace.read_bytes(),
+        trace_origin=trace_origin, model=model, trust_boundary=trust_boundary,
+    )
     result = next(row for row in ledger.records(question) if row["id"] == identifier)
     (review / "result.json").write_text(canonical(result), encoding="utf-8")
     print(canonical({"id": identifier, "disposition": result["disposition"], "qualification": result["qualification"]}))

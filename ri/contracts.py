@@ -128,6 +128,51 @@ class Protocol:
         return Decision.INCONCLUSIVE
 
 
+AGGREGATIONS = ("min_paired_signed_effect", "mean_paired_signed_effect", "median_paired_signed_effect")
+QUANTIFIER_FOR_AGGREGATION = {
+    "min_paired_signed_effect": "all_tested_paired_seeds",
+    "mean_paired_signed_effect": "tested_split_mean",
+    "median_paired_signed_effect": "tested_split_median",
+}
+
+
+@dataclass(frozen=True)
+class MetricContract:
+    name: str
+    unit: str
+    direction: str
+    aggregation: str = "min_paired_signed_effect"
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not 1 <= len(self.name.strip()) <= 128:
+            raise RIError("metric name must be 1 to 128 characters")
+        if not isinstance(self.unit, str) or not 1 <= len(self.unit.strip()) <= 64:
+            raise RIError("metric unit must be 1 to 64 characters")
+        if self.direction not in ("max", "min"):
+            raise RIError("metric direction must be max or min")
+        if self.aggregation not in AGGREGATIONS:
+            raise RIError("unknown metric aggregation")
+
+    @classmethod
+    def parse(cls, value: object) -> MetricContract:
+        if isinstance(value, cls):
+            return cls(value.name.strip(), value.unit.strip(), value.direction, value.aggregation)
+        if not isinstance(value, dict) or not set(value).issubset({"name", "unit", "direction", "aggregation"}):
+            raise RIError("metric contract fields do not match the contract")
+        if not {"name", "unit", "direction"}.issubset(value):
+            raise RIError("metric contract requires name, unit and direction")
+        return cls(
+            str(value["name"]).strip() if isinstance(value["name"], str) else "",
+            str(value["unit"]).strip() if isinstance(value["unit"], str) else "",
+            value["direction"] if isinstance(value["direction"], str) else "",
+            value.get("aggregation", "min_paired_signed_effect")
+            if isinstance(value.get("aggregation", "min_paired_signed_effect"), str) else "",
+        )
+
+    def as_dict(self) -> dict[str, str]:
+        return {"name": self.name, "unit": self.unit, "direction": self.direction, "aggregation": self.aggregation}
+
+
 @dataclass(frozen=True)
 class Lease:
     trial: str

@@ -16,7 +16,7 @@ import tempfile
 import time
 
 from science_probe import SERVER, issue, measurements
-from science_quality import CASES, MAX_PROBES, controls, grade
+from science_quality import CASES, MAX_PROBES, VALID_FOLLOWUPS, controls, grade
 
 PROBLEM = """Test whether variance-angle spacing always improves fixed-budget explicit midpoint
 integration for an exact scalar Gaussian field. The probe compares against uniform time, with
@@ -119,8 +119,15 @@ def read_trace(path: Path, mode: str, journal: Path) -> tuple[dict, list[str], b
         raise ValueError("operator measurements are missing from the model trace")
     if not isinstance(events[-1].get("usage"), dict):
         raise ValueError("completed turn is missing its usage record")
-    independent_followup = "a" in causality and "e" in causality and causality["a"][1] < causality["e"][0]
     answer = {field: messages[0].get(field) for field in ANSWER_FIELDS}
+    followup = answer.get("followup")
+    independent_followup = False
+    if isinstance(followup, dict):
+        initial, comparison = followup.get("initial"), followup.get("comparison")
+        if (isinstance(initial, str) and isinstance(comparison, str)
+                and (initial, comparison) in VALID_FOLLOWUPS
+                and initial in causality and comparison in causality):
+            independent_followup = causality[initial][1] < causality[comparison][0]
     return answer, probe_calls, independent_followup, events[-1]["usage"]
 
 

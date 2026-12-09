@@ -8,7 +8,7 @@ from pathlib import Path
 from . import __version__
 from .campaign import Campaigns, DataPurpose, Sensitivity
 from .campaign_runner import execute, recover
-from .contracts import Protocol, RIError, from_json, read_artifact
+from .contracts import AGGREGATIONS, MetricContract, Protocol, RIError, from_json, read_artifact
 from .engineering import check_candidate, create_workspace, resolve_capability
 from .ledger import PROFILES, Ledger
 from .runner import demo, run
@@ -69,6 +69,19 @@ def parser() -> argparse.ArgumentParser:
     create.add_argument("--git-path", help="single approved Python blob in the Git base")
     create.add_argument("--reason", default="initial campaign")
     create.add_argument("--sensitivity", choices=list(Sensitivity), default=Sensitivity.PRIVATE)
+    create.add_argument("--metric-name", help="frozen metric name")
+    create.add_argument("--metric-unit", help="frozen metric unit")
+    create.add_argument("--metric-aggregation", choices=AGGREGATIONS, default="min_paired_signed_effect")
+    create.add_argument("--split-id", help="operator-registered frozen split identity")
+    split = campaign_commands.add_parser("register-split", help="freeze an operator-owned dataset split identity")
+    split.add_argument("--key", type=Path, required=True)
+    split.add_argument("--family", required=True)
+    split.add_argument("--split-name", required=True)
+    split.add_argument("--dataset", type=Path, required=True)
+    split.add_argument("--seeds", type=int, nargs="+", required=True)
+    split.add_argument("--sample-ids", nargs="+")
+    split.add_argument("--generator")
+    split.add_argument("--unsealed", action="store_true")
     propose = campaign_commands.add_parser("propose", help="register an edit to the incumbent JSON configuration")
     propose.add_argument("campaign")
     propose.add_argument("--expected", required=True, help="incumbent digest returned by status")
@@ -87,6 +100,16 @@ def parser() -> argparse.ArgumentParser:
     final = campaign_commands.add_parser("authorize-final", help="freeze the exact trial for one final evaluation")
     final.add_argument("trial")
     final.add_argument("--key", type=Path, required=True)
+    final.add_argument("--rationale", default="initial final evaluation")
+    final.add_argument("--require-sealed-split", action="store_true")
+    revoke = campaign_commands.add_parser("revoke-final", help="revoke an unused final evaluation authorization")
+    revoke.add_argument("authorization")
+    revoke.add_argument("--key", type=Path, required=True)
+    revoke.add_argument("--reason", required=True)
+    pub_fb = campaign_commands.add_parser("publish-feedback", help="publish bounded public feedback for Agent reads")
+    pub_fb.add_argument("trial")
+    pub_fb.add_argument("run")
+    pub_fb.add_argument("--key", type=Path, required=True)
     advance = campaign_commands.add_parser("run", help="measure and settle a frozen proposal")
     advance.add_argument("trial")
     advance.add_argument("--worker", required=True)
@@ -152,6 +175,17 @@ def parser() -> argparse.ArgumentParser:
     for field in ("expected-information", "research-value", "support-at-least", "oppose-at-most"):
         plan.add_argument(f"--{field}", type=float, required=True)
     plan.add_argument("--cost-ms", type=int, required=True)
+    plan.add_argument("--unit")
+    plan.add_argument("--direction", choices=("min", "max"))
+    plan.add_argument("--aggregation", choices=AGGREGATIONS, default="min_paired_signed_effect")
+    claims = research.add_parser("claims", help="show lifecycle status of claims and unresolved counterexamples")
+    claims.add_argument("question")
+    export = research.add_parser("export", help="export a minimal reproducible research package")
+    export.add_argument("question")
+    export.add_argument("--out", type=Path, required=True)
+    export.add_argument("--audience", choices=("operator", "public"), default="operator")
+    export.add_argument("--public-only", action="store_true")
+    export.add_argument("--replay-command")
     bind_plan = research.add_parser("bind-trial", help="freeze the exact trial before acquiring its lease")
     bind_plan.add_argument("question")
     bind_plan.add_argument("plan")
@@ -183,6 +217,30 @@ def parser() -> argparse.ArgumentParser:
     verify_identity = research.add_parser("verify-identity", help="check and record an integer polynomial identity")
     verify_identity.add_argument("question")
     verify_identity.add_argument("--certificate", type=Path, required=True)
+    agent = sub.add_parser("agent", help="least-privilege public interface for native Agents (no operator keys)")
+    agent_ops = agent.add_subparsers(dest="operation", required=True)
+    ag_brief = agent_ops.add_parser("brief", help="read public minimized brief for a PUBLIC non-holdout campaign")
+    ag_brief.add_argument("campaign")
+    ag_fb = agent_ops.add_parser("feedback", help="read operator-published public feedback for a run")
+    ag_fb.add_argument("run")
+    ag_over = agent_ops.add_parser("overview", help="inspect public-safe plans, propositions and claim states")
+    ag_over.add_argument("question")
+    ag_over.add_argument("--remaining-ms", type=int)
+    ag_plan = agent_ops.add_parser("propose-plan", help="submit a non-holdout plan for operator approval")
+    ag_plan.add_argument("question")
+    for field in ("hypothesis", "task", "discriminator"):
+        ag_plan.add_argument(f"--{field}", required=True)
+    ag_plan.add_argument("--fidelity", choices=("theory", "counterexample", "pilot", "validation"), required=True)
+    ag_plan.add_argument("--expected-information", type=float, required=True)
+    ag_plan.add_argument("--research-value", type=float, required=True)
+    ag_plan.add_argument("--cost-ms", type=int, required=True)
+    ag_cand = agent_ops.add_parser("propose-candidate", help="submit a candidate JSON for a PUBLIC campaign")
+    ag_cand.add_argument("campaign")
+    ag_cand.add_argument("--candidate", type=Path, required=True)
+    ag_cand.add_argument("--rationale", required=True)
+    ag_cand.add_argument("--expected", required=True)
+    ag_cand.add_argument("--expected-revision", type=int)
+    agent_ops.add_parser("mcp", help="run least-privilege general RI MCP server over stdio")
     return root
 
 
@@ -222,8 +280,36 @@ def dispatch(args: argparse.Namespace) -> object:
             return dispatch_engineering(Campaigns(ledger), args)
         case "discovery":
             return dispatch_discovery(ledger, args)
+        case "agent":
+            return dispatch_agent(ledger, args)
         case _:
             raise RIError("unknown command")
+
+
+def dispatch_agent(ledger: Ledger, args: argparse.Namespace) -> object:
+    from . import agent_api
+    from .discovery import ResearchPlan
+
+    match args.operation:
+        case "brief":
+            return agent_api.public_brief(ledger, args.campaign)
+        case "feedback":
+            return agent_api.public_feedback(ledger, args.run)
+        case "overview":
+            return agent_api.research_overview(ledger, args.question, remaining_ms=args.remaining_ms)
+        case "propose-plan":
+            plan = ResearchPlan(args.hypothesis, args.task, args.discriminator, args.fidelity,
+                                args.expected_information, args.research_value, args.cost_ms)
+            return agent_api.propose_plan(ledger, args.question, plan)
+        case "propose-candidate":
+            return agent_api.propose_candidate(ledger, args.campaign, read_artifact(args.candidate),
+                                               args.rationale, expected=args.expected,
+                                               expected_revision=args.expected_revision)
+        case "mcp":
+            agent_api.serve_mcp(ledger.path)
+            return {"closed": True}
+        case _:
+            raise RIError("unknown agent operation")
 
 
 def dispatch_discovery(ledger: Ledger, args: argparse.Namespace) -> object:
@@ -241,8 +327,16 @@ def dispatch_discovery(ledger: Ledger, args: argparse.Namespace) -> object:
         case "plan":
             plan = ResearchPlan(args.hypothesis, args.task, args.discriminator, args.fidelity,
                                 args.expected_information, args.research_value, args.cost_ms)
-            validation = ValidationContract(args.metric, args.support_at_least, args.oppose_at_most)
+            validation = ValidationContract(args.metric, args.support_at_least, args.oppose_at_most,
+                                            unit=args.unit, direction=args.direction, aggregation=args.aggregation)
             return {"id": research.plan(question, plan, validation=validation)}
+        case "claims":
+            return research.claim_states(question)
+        case "export":
+            from .report import export_research_package
+
+            return export_research_package(ledger, question, args.out, audience=args.audience,
+                                           public_only=args.public_only, replay_command=args.replay_command)
         case "bind-trial":
             return {"id": research.bind_trial(question, args.plan, args.trial)}
         case "advance":
@@ -279,12 +373,26 @@ def dispatch_campaign(campaigns: Campaigns, args: argparse.Namespace) -> object:
                 raise RIError("supply one initial configuration or a complete Git base")
             initial = (snapshot(args.git_repository, args.git_base, args.git_base, args.git_path)
                        if all(flags) else read_artifact(args.initial))
+            protocol = Protocol.parse(from_json(read_artifact(args.protocol)))
+            metric = None
+            if args.metric_name or args.metric_unit:
+                if not (args.metric_name and args.metric_unit):
+                    raise RIError("specify both --metric-name and --metric-unit")
+                metric = MetricContract(args.metric_name, args.metric_unit, protocol.direction,
+                                        args.metric_aggregation)
             return {"id": campaigns.create(
-                args.hypothesis, Protocol.parse(from_json(read_artifact(args.protocol))),
+                args.hypothesis, protocol,
                 evaluator=read_artifact(args.evaluator), dataset=read_artifact(args.dataset),
                 initial=initial, key=read_artifact(args.key), budget_ms=args.budget_ms,
                 deadline=args.deadline, sensitivity=args.sensitivity, parent=args.parent, reason=args.reason,
-                grant=args.grant, data_purpose=args.data_purpose, git_candidate=all(flags))}
+                grant=args.grant, data_purpose=args.data_purpose, git_candidate=all(flags),
+                metric=metric, split_id=args.split_id)}
+        case "register-split":
+            return {"id": campaigns.register_split(
+                read_artifact(args.key), family=args.family, split_name=args.split_name,
+                dataset=read_artifact(args.dataset), seeds=tuple(args.seeds),
+                sample_ids=None if args.sample_ids is None else tuple(args.sample_ids),
+                generator=args.generator, sealed=not args.unsealed)}
         case "authorize":
             return {"id": campaigns.authorize(read_artifact(args.key), budget_ms=args.budget_ms,
                                               deadline=args.deadline, purpose=args.purpose)}
@@ -303,7 +411,13 @@ def dispatch_campaign(campaigns: Campaigns, args: argparse.Namespace) -> object:
             campaigns.stop(args.campaign, read_artifact(args.key), args.reason)
             return {"stopped": True}
         case "authorize-final":
-            return {"id": campaigns.authorize_final(args.trial, read_artifact(args.key))}
+            return {"id": campaigns.authorize_final(args.trial, read_artifact(args.key),
+                                                    rationale=args.rationale,
+                                                    require_sealed_split=args.require_sealed_split)}
+        case "revoke-final":
+            return campaigns.revoke_final_authorization(args.authorization, read_artifact(args.key), args.reason)
+        case "publish-feedback":
+            return {"artifact": campaigns.publish_public_feedback(args.trial, args.run, read_artifact(args.key))}
         case "run":
             return execute(campaigns, args.trial, args.worker, read_artifact(args.key),
                            args.trusted_evaluator_sha256, reproduce=args.reproduce)
@@ -349,7 +463,13 @@ def dispatch_engineering(campaigns: Campaigns, args: argparse.Namespace) -> obje
 
 def main() -> int:
     try:
-        print(json.dumps(dispatch(parser().parse_args()), ensure_ascii=True, sort_keys=True))
+        args = parser().parse_args()
+        if args.command == "agent" and args.operation == "mcp":
+            from . import agent_api
+
+            agent_api.serve_mcp(args.db)
+            return 0
+        print(json.dumps(dispatch(args), ensure_ascii=True, sort_keys=True))
     except (ValueError, OSError, sqlite3.Error, RecursionError) as error:
         print(f"ri: {error}", file=sys.stderr)
         return 2

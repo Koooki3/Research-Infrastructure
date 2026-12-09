@@ -45,6 +45,7 @@ def main() -> None:
         "candidate-runtime-ei": ["evaluation/verify_runtime_ei.py", "--ewk", ewk],
         "campaign-mutations": ["evaluation/campaign_mutations.py"],
         "science-probe-controls": ["evaluation/science_native.py", "--check"],
+        "science-benchmark": ["evaluation/science_benchmark.py"],
     }
     for name, command in commands.items():
         try:
