@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 import hmac
 import os
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -50,30 +51,39 @@ def execute(campaigns: Campaigns, trial: str, worker: str, key: bytes, evaluator
 
     def checkpoint(seed: int, arm: str, record: dict[str, object]) -> None:
         nonlocal index
+        response = record.pop("_candidate_response", None)
+        if isinstance(response, bytes):
+            record["candidate_response_artifact"] = campaigns.store_candidate_response(lease, key, response)
         event = {"run": lease.run, "index": index, "seed": seed, "arm": arm, "observation": record,
                  "observed_at": time.time(), "elapsed_ms": max(1, math.ceil((time.monotonic() - start) * 1000))}
         _persist(samples / f"{index:03}.json", _seal_sample(event, key))
         index += 1
 
-    observation = from_json(runner.measure_campaign(inputs.protocol, inputs.artifacts,
-                                                    campaigns.ledger.path.parent / "scratch",
-                                                    checkpoint=checkpoint, observe=observer))
-    elapsed = max(1, math.ceil((time.monotonic() - start) * 1000))
-    raw = ExecutionReceipt(inputs.campaign, trial, lease.run, lease.generation, inputs.hashes,
-                           execution, elapsed, observation, {"started_at": started_at,
-                           "measurement_completed_at": time.time()}).seal(key)
-    _persist(path, canonical({"trial": trial, "generation": lease.generation, "token": lease.token,
-                             "receipt": raw.decode()}).encode())
+    runner.measure_campaign(inputs.protocol, inputs.artifacts, campaigns.ledger.path.parent / "scratch",
+                            checkpoint=checkpoint, observe=observer)
+    _finalize_samples(campaigns, path, lease.run, key)
     return recover(campaigns, lease.run, key)
 
 
 def _persist(path: Path, content: bytes) -> None:
-    staging = path.with_suffix(f"{path.suffix}.tmp")
-    with staging.open("xb") as stream:
-        stream.write(content)
-        stream.flush()
-        os.fsync(stream.fileno())
-    os.replace(staging, path)
+    with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as stream:
+        staging = Path(stream.name)
+        try:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+            stream.close()
+            try:
+                if os.name == "nt":
+                    os.rename(staging, path)
+                else:
+                    os.link(staging, path)
+            except FileExistsError:
+                if path.read_bytes() != content:
+                    raise RIError("published run journal cannot be replaced") from None
+        finally:
+            stream.close()
+            staging.unlink(missing_ok=True)
     if os.name == "posix":
         fd = os.open(path.parent, os.O_RDONLY)
         try:
@@ -105,15 +115,19 @@ def _open_sample(path: Path, key: bytes) -> dict[str, Any]:
 def recover(campaigns: Campaigns, run: str, key: bytes) -> dict[str, Any]:
     path = _journal_path(campaigns, run)
     if not path.is_file():
-        return _recover_samples(campaigns, path, run, key)
+        pending = _finalize_samples(campaigns, path, run, key)
+        if pending is not None:
+            return pending
     record = from_json(path.read_bytes())
     result = campaigns.settle(RunLease(run, record["trial"], record["generation"], record["token"]),
                              record["receipt"].encode(), key)
     return {**result, "receipt_synced_file_mtime": path.stat().st_mtime}
 
 
-def _recover_samples(campaigns: Campaigns, path: Path, run: str, key: bytes) -> dict[str, Any]:
+def _finalize_samples(campaigns: Campaigns, path: Path, run: str, key: bytes) -> dict[str, Any] | None:
     directory = path.with_suffix(".samples")
+    if not (directory / "header.json").is_file():
+        return {"run": run, "disposition": "PENDING_RUN_JOURNAL"}
     header = _open_sample(directory / "header.json", key)
     inputs = campaigns.inputs(header["trial"])
     if header["run"] != run or header["inputs"] != inputs.hashes:
@@ -137,7 +151,7 @@ def _recover_samples(campaigns: Campaigns, path: Path, run: str, key: bytes) -> 
                            {"started_at": header["started_at"], "last_sample_observed_at": last["observed_at"]}).seal(key)
     _persist(path, canonical({"trial": header["trial"], "generation": header["generation"],
                              "token": header["token"], "receipt": raw.decode()}).encode())
-    return recover(campaigns, run, key)
+    return None
 
 
 def _journal_path(campaigns: Campaigns, run: str) -> Path:

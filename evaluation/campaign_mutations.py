@@ -1,4 +1,4 @@
-"""Check that the release tests reject three deliberately broken invariants."""
+"""Check that release tests reject deliberately broken invariants."""
 import json
 import shutil
 import subprocess
@@ -14,6 +14,10 @@ MUTATIONS = {
                         "if False:", "test_budget_applies_across_concurrent_distinct_trials"),
     "incumbent-cas": ("ri/campaign.py", 'if not self._matches_incumbent(db, row, proposal):\n            return "STALE_INCUMBENT"',
                       'if False:\n            return "STALE_INCUMBENT"', "test_lease_replay_and_compare_and_swap"),
+    "final-authority": ("ri/campaign.py", "if authorization is None or reproduce is not None:",
+                        "if reproduce is not None:", "test_final_access_cannot_be_restored"),
+    "hypothesis-binding": ("ri/discovery.py", 'if campaign["hypothesis"] != entry["hypothesis"]:',
+                           "if False:", "test_scientific_assessment_requires_preregistered_trial_and_effect"),
 }
 
 

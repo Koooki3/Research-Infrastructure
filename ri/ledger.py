@@ -32,6 +32,7 @@ SCHEMA = (
 )
 TABLES = ("settings", "artifacts", "questions", "hypotheses", "trials", "attempts", "results")
 PROFILES = ("theory", "algorithm", "simulation", "physical")
+LEDGER_VERSIONS = (1, 2)
 
 
 class Ledger:
@@ -49,7 +50,7 @@ class Ledger:
             db.execute("PRAGMA foreign_keys = ON")
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             try:
-                if not create and db.execute("PRAGMA user_version").fetchone()[0] != 1:
+                if not create and db.execute("PRAGMA user_version").fetchone()[0] not in LEDGER_VERSIONS:
                     raise RIError("unsupported or uninitialized RI ledger")
                 yield db
                 db.commit()
@@ -63,7 +64,7 @@ class Ledger:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.transaction(create=True) as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version == 1 and db.execute("SELECT profile FROM settings").fetchone()[0] == profile:
+            if version in LEDGER_VERSIONS and db.execute("SELECT profile FROM settings").fetchone()[0] == profile:
                 return
             if version or db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
                 raise RIError("refusing to initialize over an existing database")

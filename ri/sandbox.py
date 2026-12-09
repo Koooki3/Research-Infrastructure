@@ -35,6 +35,10 @@ def provider_manifest() -> dict[str, str]:
 
 
 def run_python(source: str, request: object, directory: Path, timeout: float) -> Any:
+    return from_json(run_python_output(source, request, directory, timeout))
+
+
+def run_python_output(source: str, request: object, directory: Path, timeout: float) -> bytes:
     provider_manifest()
     with tempfile.TemporaryDirectory(prefix="git-subject-", dir=directory) as temporary:
         root = Path(temporary)
@@ -51,4 +55,4 @@ def run_python(source: str, request: object, directory: Path, timeout: float) ->
         result = capture(command, root, {}, timeout, 8192)
         if result.exit_code != 0 or result.stop_reason:
             raise RIError(f"isolated candidate failed: {result.stop_reason or 'process error'}")
-        return from_json(result.streams["stdout"])
+        return result.streams["stdout"]

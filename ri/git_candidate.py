@@ -10,7 +10,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from .contracts import Protocol, RIError, canonical, digest, from_json, number
-from .sandbox import run_python
+from .sandbox import run_python_output
 
 OID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
@@ -113,11 +113,16 @@ def observe(root: Path, protocol: Protocol, assets: dict[str, bytes], arm: str,
     outcome = "ok"
     timeout = deadline - time.monotonic()
     raw = stderr = b""
+    response_bytes = None
+    request_hash = None
     try:
         if timeout <= 0:
             outcome = "timeout"
         else:
-            response = run_python(solver["source"], oracle.request(data, seed), root, timeout)
+            request = oracle.request(data, seed)
+            request_hash = digest(canonical(request).encode())
+            response_bytes = run_python_output(solver["source"], request, root, timeout)
+            response = from_json(response_bytes)
             value = number(oracle.score_response(response, data, seed))
             raw = canonical([[seed, value]]).encode()
             request_binary = evaluator_python()
@@ -127,6 +132,9 @@ def observe(root: Path, protocol: Protocol, assets: dict[str, bytes], arm: str,
     streams = {name: {"base64": base64.b64encode(content).decode(), "truncated": False}
                for name, content in (("stdout", raw), ("stderr", stderr))}
     log: dict[str, object] = {"outcome": outcome, "exit_code": 0 if outcome == "ok" else None, "streams": streams}
+    if response_bytes is not None:
+        log["_candidate_response"] = response_bytes
+        log["candidate_request_sha256"] = request_hash
     if value is not None:
         log["oracle_source_sha256"] = digest(assets["evaluator"])
         log["candidate_response_sha256"] = digest(canonical(response).encode())

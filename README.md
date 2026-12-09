@@ -19,6 +19,8 @@ The first demo checks the original v0.1 ledger. The numerical search resumes the
 
 The v0.3 Gaussian flow-matching study uses an independent midpoint oracle, immutable Git candidates and a one-shot final holdout. Run `python examples/flow_discovery.py --help` on Linux or WSL with an installed Bubblewrap provider and pinned EI scripts. `python -m ri discovery --help` inspects the evidence, plans and reviews.
 
+The v0.4 development build requires `ri campaign authorize-final TRIAL --key KEY` before acquiring a final holdout lease. The authorization binds the question, split, policy and exact trial. Research plans with a validation contract can bind a trial before execution. `ri discovery plans QUESTION` lists bound trials and recovery states. Discovery records, operator keys and raw responses belong in the operator workspace.
+
 ## Evidence and trust
 
 The operator owns the evaluator, the execution key, and the ledger. Candidate proposals supply JSON configurations. Public Agent briefs are opt-in per campaign. Evaluation receipts authenticate runs at this local trust boundary, and promotions advance a campaign's incumbent under its frozen rule. Statistical inference, unrestricted code execution, and autonomous publication have separate acceptance requirements.

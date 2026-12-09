@@ -30,3 +30,19 @@ jobs:
         run: |
           python examples/ode_search.py --workspace work/ci-ode --rounds 2
           python examples/ode_search.py --workspace work/ci-ode --rounds 4
+  scientific-verification:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      - run: python evaluation/fetch_ei.py
+      - run: python evaluation/verify_git_isolation.py
+      - run: python evaluation/science_quality.py
+      - name: Replay the published synthetic Gaussian study
+        run: |
+          python examples/flow_discovery.py --work "$RUNNER_TEMP/ri-public-replay" --ewk work/ci-ei/ewk.py
+          python evaluation/verify_public_replay.py "$RUNNER_TEMP/ri-public-replay"

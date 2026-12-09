@@ -15,7 +15,7 @@ from flow_candidates import ANGLE, HALF_BLEND, INVALID, UNIFORM  # noqa: E402
 from ri.campaign import Campaigns, DataPurpose, Sensitivity  # noqa: E402
 from ri.campaign_runner import execute  # noqa: E402
 from ri.contracts import Protocol, canonical, digest, from_json  # noqa: E402
-from ri.discovery import Discovery, LiteratureEvidence, ResearchPlan  # noqa: E402
+from ri.discovery import Discovery, LiteratureEvidence, ResearchPlan, ValidationContract  # noqa: E402
 from ri.engineering import git  # noqa: E402
 from ri.git_candidate import engineering_check, snapshot  # noqa: E402
 from ri.ledger import Ledger  # noqa: E402
@@ -81,11 +81,12 @@ def main() -> None:
                                        grant=grant, reason=f"frozen {phase} data")
     aggregate = []
 
-    def evaluate(phase: str, label: str, source: str, information: float, hypothesis: str) -> dict:
-        item = ResearchPlan(hypothesis, label, "Paired improvement against the current reference at fixed NFE",
+    def evaluate(phase: str, label: str, source: str, information: float) -> dict:
+        item = ResearchPlan(hypotheses[0], label, "Paired improvement against the current reference at fixed NFE",
                             {"search": "pilot", "validation": "validation", "final_holdout": "holdout"}[phase],
                             information, 0.9, 6000)
-        experiment = discovery.plan(question, item)
+        experiment = discovery.plan(question, item,
+                                    validation=ValidationContract("relative standard deviation error", 1e-6, -1e-6))
         selected = discovery.next_plan(question, campaign.status(stages[phase])["remaining_ms"])
         if selected is None or selected["id"] != experiment:
             raise RuntimeError("requested experiment is not the highest-ranked affordable plan")
@@ -104,6 +105,9 @@ def main() -> None:
             before = campaign.status(stages[phase])
             trial = campaign.propose(stages[phase], candidate, label, expected=before["incumbent"],
                                      expected_revision=before["sequence"], engineering=receipt, operator_key=key)
+            discovery.bind_trial(question, experiment, trial)
+            if phase == "final_holdout":
+                campaign.authorize_final(trial, key)
             result = execute(campaign, trial, "gaussian-study-operator", key, digest(evaluator))
             feedback = campaign.research_feedback(trial, result["run"], key)
         finally:
@@ -111,7 +115,7 @@ def main() -> None:
                 git(repo, "worktree", "remove", str(candidate_tree))
         observation = discovery.observe_run(question, trial, result["run"], key,
                                             f"{phase}/{label}: {feedback['outcome']} {result['decision']}")
-        verdict = {"PROMOTE": "SUPPORTS", "FALSIFIED": "OPPOSES", "REJECT": "OPPOSES",
+        verdict = {"PROMOTE": "SUPPORTS", "FALSIFIED": "OPPOSES",
                    "INVALID": "INVALID"}.get(result["decision"], "INCONCLUSIVE")
         assessment = discovery.assess(question, experiment, verdict,
                                       f"{label}, {phase}: {feedback['signed_effect']}", [theory, observation])
@@ -121,17 +125,17 @@ def main() -> None:
         aggregate.append(report)
         return report
 
-    first = evaluate("search", "Angle-balanced mesh", ANGLE, .9, hypotheses[0])
+    first = evaluate("search", "Angle-balanced mesh", ANGLE, .9)
     follow_up = ("Blend as a mechanism contrast" if first["verdict"] == "SUPPORTS" else "Blend as an alternative")
-    second = evaluate("search", follow_up, HALF_BLEND, .75, hypotheses[1])
-    evaluate("search", "Invalid mesh negative control", INVALID, .6, hypotheses[1])
+    second = evaluate("search", follow_up, HALF_BLEND, .75)
+    evaluate("search", "Invalid mesh negative control", INVALID, .6)
     promoted = next((row for row in reversed((first, second)) if row["result"]["disposition"] == "PROMOTED"), None)
     claim = None
     if promoted is not None:
         chosen = ANGLE if promoted is first else HALF_BLEND
-        validated = evaluate("validation", "Frozen winner on independent validation", chosen, .9, hypotheses[0])
+        validated = evaluate("validation", "Frozen winner on independent validation", chosen, .9)
         if validated["verdict"] == "SUPPORTS":
-            heldout = evaluate("final_holdout", "Frozen winner on one-shot final holdout", chosen, .95, hypotheses[0])
+            heldout = evaluate("final_holdout", "Frozen winner on one-shot final holdout", chosen, .95)
             if heldout["verdict"] == "SUPPORTS":
                 supports = [validated["assessment"], heldout["assessment"]]
                 oppositions = [row["assessment"] for row in aggregate if row["verdict"] == "OPPOSES"]

@@ -84,6 +84,9 @@ def parser() -> argparse.ArgumentParser:
     stop.add_argument("campaign")
     stop.add_argument("--reason", required=True)
     stop.add_argument("--key", type=Path, required=True)
+    final = campaign_commands.add_parser("authorize-final", help="freeze the exact trial for one final evaluation")
+    final.add_argument("trial")
+    final.add_argument("--key", type=Path, required=True)
     advance = campaign_commands.add_parser("run", help="measure and settle a frozen proposal")
     advance.add_argument("trial")
     advance.add_argument("--worker", required=True)
@@ -131,13 +134,39 @@ def parser() -> argparse.ArgumentParser:
     resolve.add_argument("--state", type=Path, required=True)
     resolve.add_argument("--agent", choices=("codex", "claude", "opencode", "antigravity"), required=True)
     resolve.add_argument("--need", required=True)
-    discovery = sub.add_parser("discovery", help="inspect plans, assessed results and reviews")
+    discovery = sub.add_parser("discovery", help="manage research plans and their scientific evidence")
     research = discovery.add_subparsers(dest="operation", required=True)
     records = research.add_parser("records", help="show evidence-linked records for a research question")
     records.add_argument("question")
     next_step = research.add_parser("next", help="rank affordable pending experiments")
     next_step.add_argument("question")
     next_step.add_argument("--remaining-ms", type=int, required=True)
+    plans = research.add_parser("plans", help="show research plans with their bound trial and recovery status")
+    plans.add_argument("question")
+    plan = research.add_parser("plan", help="preregister a research plan and signed-effect thresholds")
+    plan.add_argument("question")
+    for field in ("hypothesis", "task", "discriminator", "metric"):
+        plan.add_argument(f"--{field}", required=True)
+    plan.add_argument("--fidelity", choices=("counterexample", "pilot", "validation", "holdout"), required=True)
+    for field in ("expected-information", "research-value", "support-at-least", "oppose-at-most"):
+        plan.add_argument(f"--{field}", type=float, required=True)
+    plan.add_argument("--cost-ms", type=int, required=True)
+    bind_plan = research.add_parser("bind-trial", help="freeze the exact trial before acquiring its lease")
+    bind_plan.add_argument("question")
+    bind_plan.add_argument("plan")
+    bind_plan.add_argument("trial")
+    observe_run = research.add_parser("observe-run", help="register an authenticated run receipt")
+    observe_run.add_argument("question")
+    observe_run.add_argument("trial")
+    observe_run.add_argument("run")
+    observe_run.add_argument("--description", required=True)
+    observe_run.add_argument("--key", type=Path, required=True)
+    assess = research.add_parser("assess", help="record a scientific verdict checked against the plan")
+    assess.add_argument("question")
+    assess.add_argument("plan")
+    assess.add_argument("--verdict", choices=("SUPPORTS", "OPPOSES", "INCONCLUSIVE", "INVALID"), required=True)
+    assess.add_argument("--analysis", required=True)
+    assess.add_argument("--evidence", required=True, nargs="+")
     return root
 
 
@@ -176,14 +205,37 @@ def dispatch(args: argparse.Namespace) -> object:
         case "engineering":
             return dispatch_engineering(Campaigns(ledger), args)
         case "discovery":
-            from .discovery import Discovery
-
-            research = Discovery(ledger)
-            if args.operation == "records":
-                return research.records(args.question)
-            return research.next_plan(args.question, args.remaining_ms)
+            return dispatch_discovery(ledger, args)
         case _:
             raise RIError("unknown command")
+
+
+def dispatch_discovery(ledger: Ledger, args: argparse.Namespace) -> object:
+    from .discovery import Discovery, ResearchPlan, ValidationContract
+
+    research = Discovery(ledger)
+    question = args.question
+    match args.operation:
+        case "records":
+            return research.records(question)
+        case "plans":
+            return research.plan_states(question)
+        case "next":
+            return research.next_plan(question, args.remaining_ms)
+        case "plan":
+            plan = ResearchPlan(args.hypothesis, args.task, args.discriminator, args.fidelity,
+                                args.expected_information, args.research_value, args.cost_ms)
+            validation = ValidationContract(args.metric, args.support_at_least, args.oppose_at_most)
+            return {"id": research.plan(question, plan, validation=validation)}
+        case "bind-trial":
+            return {"id": research.bind_trial(question, args.plan, args.trial)}
+        case "observe-run":
+            return {"id": research.observe_run(question, args.trial, args.run, read_artifact(args.key),
+                                               args.description)}
+        case "assess":
+            return {"id": research.assess(question, args.plan, args.verdict, args.analysis, args.evidence)}
+        case _:
+            raise RIError("unknown discovery operation")
 
 
 def dispatch_campaign(campaigns: Campaigns, args: argparse.Namespace) -> object:
@@ -227,6 +279,8 @@ def dispatch_campaign(campaigns: Campaigns, args: argparse.Namespace) -> object:
         case "stop":
             campaigns.stop(args.campaign, read_artifact(args.key), args.reason)
             return {"stopped": True}
+        case "authorize-final":
+            return {"id": campaigns.authorize_final(args.trial, read_artifact(args.key))}
         case "run":
             return execute(campaigns, args.trial, args.worker, read_artifact(args.key),
                            args.trusted_evaluator_sha256, reproduce=args.reproduce)

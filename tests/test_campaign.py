@@ -7,10 +7,12 @@ import random
 from dataclasses import replace
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import patch
 
 from ri.campaign import Campaigns, DataPurpose, Sensitivity
 from ri.campaign_runner import execute, recover
 from ri.contracts import Protocol, RIError, canonical, digest, from_json
+from ri.discovery import Discovery, ResearchPlan, ValidationContract
 from ri.execution_contract import environment_id, evaluator_contract
 from ri.ledger import Ledger
 from ri.receipts import ExecutionReceipt
@@ -197,12 +199,88 @@ def score(config, dataset, seed):
         final = self.make_campaign(dataset=b"42", data_purpose=DataPurpose.FINAL_HOLDOUT,
                                    protocol=replace(self.protocol, seeds=(5, 6)))
         trial = self.propose(4, final)
+        self.campaigns.authorize_final(trial, self.key)
         result = execute(self.campaigns, trial, "operator", self.key, digest(self.evaluator))
         self.assertEqual(result["disposition"], "EVALUATED_ONLY")
         with self.assertRaisesRegex(RIError, "PUBLIC campaign and non-holdout"):
             self.campaigns.research_feedback(trial, result["run"], self.key, public=True)
-        with self.assertRaisesRegex(RIError, "holdout already attempted"):
+        with self.assertRaisesRegex(RIError, "final evaluation authorization"):
             self.acquire(self.propose(5, final))
+
+    def test_final_access_cannot_be_restored_by_reserializing_or_rebuilding(self):
+        spec = replace(self.protocol, seeds=(7, 8))
+        final = self.make_campaign(dataset=b'{"offset":1}', data_purpose=DataPurpose.FINAL_HOLDOUT,
+                                   protocol=spec)
+        trial = self.propose(4, final)
+        with self.assertRaisesRegex(RIError, "final evaluation authorization"):
+            self.acquire(trial)
+        self.campaigns.authorize_final(trial, self.key)
+        self.acquire(trial)
+        rebuilt = self.make_campaign(dataset=b'{ "offset": 1 }', reason="renamed",
+                                     protocol=replace(spec, budget_seconds=6),
+                                     data_purpose=DataPurpose.FINAL_HOLDOUT)
+        other = self.propose(5, rebuilt)
+        with self.assertRaisesRegex(RIError, "final evaluation authorization"):
+            self.campaigns.authorize_final(other, self.key)
+        with self.assertRaisesRegex(RIError, "final evaluation authorization"):
+            self.acquire(other)
+
+    def test_schema_migration_preserves_receipts_and_historical_holdout_spend(self):
+        final = self.make_campaign(dataset=b"88", data_purpose=DataPurpose.FINAL_HOLDOUT,
+                                   protocol=replace(self.protocol, seeds=(17, 18)))
+        trial = self.propose(4, final)
+        self.campaigns.authorize_final(trial, self.key)
+        run = execute(self.campaigns, trial, "fixture", self.key, digest(self.evaluator))["run"]
+        before = self.campaigns.evidence(trial, run, self.key)
+        with self.ledger.transaction() as db:
+            db.execute("DROP TABLE final_evaluation_access")
+            db.execute("DROP TABLE final_evaluation_authorizations")
+            db.execute("DROP TABLE artifact_dependencies")
+            db.execute("PRAGMA user_version = 1")
+        self.campaigns.initialize()
+        self.assertEqual(before, self.campaigns.evidence(trial, run, self.key))
+        with self.ledger.transaction(write=False) as db:
+            self.assertEqual(2, db.execute("PRAGMA user_version").fetchone()[0])
+        with self.assertRaisesRegex(RIError, "historical holdout"):
+            self.campaigns.authorize_final(trial, self.key)
+
+    def test_scientific_assessment_requires_preregistered_trial_and_effect(self):
+        with self.ledger.transaction(write=False) as db:
+            question = db.execute("SELECT question FROM hypotheses WHERE id=?", (self.hypothesis,)).fetchone()[0]
+        discovery = Discovery(self.ledger)
+        alternative = self.ledger.hypothesis(question, "Other prediction", "Other falsifier", "Other mechanism")
+        def plan(hypothesis, task):
+            return discovery.plan(question, ResearchPlan(hypothesis, task, "Paired effect", "pilot", .9, .8, 2000),
+                                  validation=ValidationContract("fixture score", 2, -2))
+
+        trial = self.propose(1)
+        with self.assertRaisesRegex(RIError, "trial hypothesis does not match"):
+            discovery.bind_trial(question, plan(alternative, "rival"), trial)
+        contract = plan(self.hypothesis, "expected benefit")
+        discovery.bind_trial(question, contract, trial)
+        self.assertEqual(discovery.plan_states(question)[-1]["state"], "BOUND")
+        reported = discovery.observe(question, "ORACLE_EVALUATED", "unverified", "Manual note")
+        with self.assertRaisesRegex(RIError, "exact preregistered trial"):
+            discovery.assess(question, contract, "INVALID", "Fabricated failure", [reported])
+        lease = self.acquire(trial)
+        self.assertEqual(discovery.plan_states(question)[-1]["state"], "RUNNING")
+        self.campaigns.settle(lease, self.receipt(lease), self.key)
+        self.assertEqual(discovery.plan_states(question)[-1]["state"], "AWAITING_ASSESSMENT")
+        evidence = discovery.observe_run(question, trial, lease.run, self.key, "One point is below the threshold")
+        with self.assertRaisesRegex(RIError, "yields INCONCLUSIVE"):
+            discovery.assess(question, contract, "SUPPORTS", "Even a promotion is insufficient", [evidence])
+        result = discovery.assess(question, contract, "INCONCLUSIVE", "Below threshold", [evidence])
+        self.assertEqual(discovery.records(question)[-1]["qualification"], "PROTOCOL_VERIFIED")
+        self.assertEqual(discovery.records(question)[-1]["id"], result)
+        self.assertEqual(discovery.plan_states(question)[-1]["state"], "ASSESSED")
+        second_trial = self.propose(3)
+        other_lease = self.acquire(second_trial)
+        self.campaigns.settle(other_lease, self.receipt(other_lease), self.key)
+        other_evidence = discovery.observe_run(question, second_trial, other_lease.run, self.key, "Unrelated run")
+        with self.assertRaisesRegex(RIError, "exact preregistered trial"):
+            discovery.assess(question, contract, "SUPPORTS", "Same question is insufficient", [other_evidence])
+        with self.assertRaisesRegex(RIError, "before execution"):
+            discovery.bind_trial(question, plan(self.hypothesis, "post hoc"), second_trial)
 
     def test_private_candidate_stays_private_after_promotion(self):
         evaluator = self.evaluator + b"# unique public scope\n"
@@ -215,6 +293,22 @@ def score(config, dataset, seed):
         self.assertEqual(result["disposition"], "PROMOTED")
         with self.assertRaisesRegex(RIError, "PUBLIC campaign"):
             self.campaigns.public_brief(public)
+
+    def test_later_reclassification_reaches_derived_assets(self):
+        setup = {"sensitivity": Sensitivity.PUBLIC, "dataset": b"41", "evaluator": self.evaluator + b"# chain\n"}
+        first_campaign = self.make_campaign(**setup)
+        first = self.propose(4, first_campaign)
+        upstream = self.campaigns.store_candidate_response(self.acquire(first), self.key, b"42")
+        self.assertEqual(upstream, digest(b"42"))
+        second_campaign = self.make_campaign(**{**setup, "dataset": b"42"})
+        second = self.propose(5, second_campaign)
+        downstream = self.campaigns.store_candidate_response(self.acquire(second), self.key, b"43")
+        with self.ledger.transaction() as db:
+            self.campaigns._classify(db, digest(b"41"), 2)
+            second_row = self.campaigns._get_campaign(db, second_campaign)
+            self.assertEqual(self.campaigns._sensitivity(db, second_row, downstream), 2)
+        with self.assertRaisesRegex(RIError, "PUBLIC campaign"):
+            self.campaigns.public_brief(second_campaign)
 
     def test_recovery_rebuilds_authenticated_full_sample_journal(self):
         trial = self.propose(4)
@@ -237,8 +331,40 @@ campaign_runner.execute(Campaigns(Ledger(Path(sys.argv[1]), lambda: 1000)), sys.
                                 check=False, timeout=15)
         self.assertEqual(result.returncode, 29)
         run = self.campaigns.status(self.campaign)["history"][0]["run"]
-        self.assertEqual(recover(self.campaigns, run, self.key)["disposition"], "PROMOTED")
+        participants = threading.Barrier(4)
+
+        def reconcile(_):
+            participants.wait(timeout=5)
+            return recover(self.campaigns, run, self.key)
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            recovered = list(pool.map(reconcile, range(4)))
+        self.assertEqual(recovered[0]["disposition"], "PROMOTED")
+        self.assertTrue(all(result == recovered[0] for result in recovered))
         self.assertIn("last_sample_observed_at", self.campaigns.evidence(trial, run, self.key)["timing"])
+
+    def test_normal_executor_and_recovery_publish_identical_receipt(self):
+        from ri import campaign_runner
+
+        trial = self.propose(4)
+        original = campaign_runner._persist
+        journal_ready, release = threading.Event(), threading.Event()
+
+        def before_publish(path, content):
+            if path.parent.name == "receipts" and threading.current_thread() is not threading.main_thread():
+                journal_ready.set()
+                self.assertTrue(release.wait(10))
+            original(path, content)
+
+        with patch.object(campaign_runner, "_persist", before_publish), ThreadPoolExecutor(max_workers=1) as pool:
+            worker = pool.submit(execute, self.campaigns, trial, "operator", self.key, digest(self.evaluator))
+            try:
+                self.assertTrue(journal_ready.wait(10))
+                run = self.campaigns.status(self.campaign)["history"][0]["run"]
+                recovered = recover(self.campaigns, run, self.key)
+            finally:
+                release.set()
+            self.assertEqual(worker.result(timeout=10), recovered)
 
     def test_lease_replay_and_compare_and_swap(self):
         left, right = self.propose(2), self.propose(3)
