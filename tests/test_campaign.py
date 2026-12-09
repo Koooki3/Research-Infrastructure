@@ -20,6 +20,26 @@ from ri.runner import measure_campaign
 
 
 class CampaignTests(unittest.TestCase):
+    def test_private_source_snapshot_closes_public_export_for_identical_asset(self):
+        from ri.discovery import LiteratureEvidence
+
+        source_bytes = b'{"value":42}'
+        campaign = self.make_campaign(sensitivity=Sensitivity.PUBLIC, evaluator=self.evaluator + b"# distinct fixture\n",
+                                      dataset=b"42", initial=source_bytes)
+        self.assertEqual(self.campaigns.public_brief(campaign)["candidate_configuration"], {"value": 42})
+        question = self.ledger.question("Could a local source also contain protected content?")
+        discovery = Discovery(self.ledger)
+        source = discovery.literature(question, LiteratureEvidence("https://example.org/source", "Source",
+                                                                     "Claim", "Local annotation"))
+        snapshot = discovery.source_snapshot(question, source, source_bytes)
+        checked = discovery.compare_source(question, snapshot, "42", "p. 1", "Bound comparison")
+        with self.assertRaisesRegex(RIError, "PUBLIC campaign"):
+            self.campaigns.public_brief(campaign)
+        # Classification added after the comparison must follow the complete graph.
+        with self.ledger.transaction() as db:
+            self.campaigns._classify(db, digest(source_bytes), 2)
+            self.assertEqual(self.campaigns._artifact_rank(db, checked), 2)
+
     def test_research_workflow_ranks_bound_plans_and_resumes_same_run(self):
         from ri import campaign_runner
 
@@ -396,6 +416,10 @@ def score(config, dataset, seed):
         records = {record["id"]: record for record in discovery.records(question)}
         self.assertEqual(records[revision]["original"], original)
         self.assertEqual({item["run"] for item in records[revised]["reproduction"]}, {first_run, second_run})
+        with self.ledger.transaction() as db:
+            db_receipt = db.execute("SELECT receipt FROM campaign_settlements WHERE run=?", (first_run,)).fetchone()[0]
+            self.campaigns._classify(db, db_receipt, 3)
+            self.assertEqual(self.campaigns._artifact_rank(db, revision), 3)
 
     def test_private_candidate_stays_private_after_promotion(self):
         evaluator = self.evaluator + b"# unique public scope\n"

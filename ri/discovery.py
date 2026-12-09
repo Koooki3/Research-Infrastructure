@@ -3,11 +3,12 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 import secrets
+import sqlite3
 from typing import Any
 from urllib.parse import urlsplit
 
 from .contracts import RIError, canonical, digest, from_json, identity, integer, number
-from .campaign import Campaigns
+from .campaign import Campaigns, Sensitivity
 from .ledger import Ledger, required
 
 
@@ -51,6 +52,7 @@ class IndependentReview:
 class Discovery:
     def __init__(self, ledger: Ledger):
         self.ledger = ledger
+        Campaigns(ledger).initialize()
         with ledger.transaction() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS discovery_records (
                 id TEXT PRIMARY KEY, question TEXT NOT NULL REFERENCES questions,
@@ -88,9 +90,9 @@ class Discovery:
         if not content.strip():
             raise RIError("retrieved source content is empty")
         with self.ledger.transaction() as db:
-            artifact = self.ledger._put(db, content)
-        return self._add(question, "source_snapshot", {"literature": literature, "source": source["source"],
-                                                       "artifact": artifact, "stage": "RETRIEVED"})
+            artifact = self._private_asset(db, content)
+            payload = {"literature": literature, "source": source["source"], "artifact": artifact, "stage": "RETRIEVED"}
+            return self._write_record(db, question, "source_snapshot", payload, (literature, artifact))
 
     def compare_source(self, question: str, snapshot: str, excerpt: str, locator: str, comparison: str) -> str:
         source = self._find(question, snapshot, "source_snapshot")
@@ -100,9 +102,9 @@ class Discovery:
         if excerpt.encode() not in content:
             raise RIError("source snapshot does not contain the cited excerpt")
         checked = self._add(question, "source_check", {"snapshot": snapshot, "stage": "SOURCE_CHECKED",
-                            "excerpt_sha256": digest(excerpt.encode()), "locator": required(locator)})
+                            "excerpt_sha256": digest(excerpt.encode()), "locator": required(locator)}, (snapshot,))
         return self._add(question, "source_comparison", {"source_check": checked, "stage": "COMPARED",
-                                                          "comparison": required(comparison)})
+                                                          "comparison": required(comparison)}, (checked,))
 
     def plan(self, question: str, record: ResearchPlan, *, validation: ValidationContract | None = None) -> str:
         self._hypothesis(question, record.hypothesis)
@@ -156,9 +158,8 @@ class Discovery:
                 raise RIError("research plan cost must cover the frozen attempt reservation")
             if db.execute("SELECT 1 FROM campaign_runs WHERE trial=?", (trial,)).fetchone():
                 raise RIError("trial must be bound before execution")
-            db.execute("INSERT INTO discovery_records VALUES (?, ?, ?, ?)",
-                       (identifier, question, "trial_binding", canonical(payload)))
-        return identifier
+            assets = tuple(inputs.hashes[field] for field in ("evaluator", "dataset", "baseline", "candidate"))
+            return self._write_record(db, question, "trial_binding", payload, (plan, *assets))
 
     def next_plan(self, question: str, remaining_ms: int, *, bound: bool = False) -> dict[str, Any] | None:
         ready = [row for row in self.plan_states(question) if row["state"] == ("BOUND" if bound else "PENDING")
@@ -208,16 +209,13 @@ class Discovery:
                 or opposition["qualification"] != "PROTOCOL_VERIFIED"):
             raise RIError("retirement requires qualified opposition to the plan hypothesis")
         payload = {"plan": plan, "assessment": evidence, "reason": required(reason)}
-        identifier = identity(["discovery-v1", question, "plan_retirement", payload])
         with self.ledger.transaction() as db:
             if db.execute("""SELECT 1 FROM discovery_records b JOIN campaign_runs r
                 ON r.trial=json_extract(b.payload,'$.trial') LEFT JOIN campaign_settlements s ON s.run=r.id
                 WHERE b.question=? AND b.kind='trial_binding' AND json_extract(b.payload,'$.plan')=?
                 AND s.run IS NULL AND r.expires>?""", (question, plan, self.ledger.clock())).fetchone():
                 raise RIError("cannot retire a research plan with a live attempt")
-            db.execute("INSERT INTO discovery_records VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
-                       (identifier, question, "plan_retirement", canonical(payload)))
-        return identifier
+            return self._write_record(db, question, "plan_retirement", payload, (plan, evidence))
 
     def advance(self, question: str, plan: str, worker: str, key: bytes, evaluator_digest: str,
                 *, retry_expired: bool = False) -> dict[str, Any]:
@@ -267,9 +265,10 @@ class Discovery:
             if verdict != expected:
                 raise RIError(f"frozen scientific validation yields {expected}")
             qualification = "EXECUTION_INVALID" if expected == "INVALID" else "PROTOCOL_VERIFIED"
+        dependencies = (plan, *evidence) if binding is None else (plan, binding["id"], *evidence)
         return self._add(question, "assessment", {"plan": plan, "hypothesis": entry["hypothesis"],
                     "verdict": verdict, "analysis": required(analysis), "evidence": sorted(set(evidence)),
-                    "qualification": qualification, "binding": None if binding is None else binding["id"]})
+                    "qualification": qualification, "binding": None if binding is None else binding["id"]}, dependencies)
 
     def observe(self, question: str, provenance: str, locator: str, description: str) -> str:
         if provenance not in {"FORMAL_DERIVATION", "ANALYTIC_DERIVATION", "ORACLE_EVALUATED"}:
@@ -303,7 +302,7 @@ class Discovery:
                          "locator": evidence["receipt"], "trial": trial, "run": run,
                          "qualification": "RECEIPT_VERIFIED", "signed_effect": feedback["signed_effect"],
                          "disposition": evidence["disposition"],
-                         "description": required(description)})
+                         "description": required(description)}, (evidence["receipt"],))
 
     def claim(self, question: str, author: str, statement: str, scope: str,
               supports: list[str], opposes: list[str], *, assumptions: tuple[str, ...] = (),
@@ -329,21 +328,21 @@ class Discovery:
                     "assumptions": [required(item) for item in assumptions],
                     "open_questions": [required(item) for item in open_questions], "author_session": author_session,
                     "reproduction": reproduction,
-                    "qualification": "PROTOCOL_SUPPORTED" if qualified else "PROVISIONAL"})
+                    "qualification": "PROTOCOL_SUPPORTED" if qualified else "PROVISIONAL"}, (*supports, *opposes))
 
     def review(self, question: str, claim: str, record: IndependentReview) -> str:
         source = self._find(question, claim, "claim")
         values = {field: required(value) for field, value in asdict(record).items()}
         if source["author"] == values["reviewer"] or values["disposition"] not in {"ACCEPT", "REVISE", "REJECT"}:
             raise RIError("review needs a separate reviewer identity and valid disposition")
-        return self._add(question, "review", {"claim": claim, "qualification": "SELF_REPORTED", **values})
+        return self._add(question, "review", {"claim": claim, "qualification": "SELF_REPORTED", **values}, (claim,))
 
     def review_packet(self, question: str, claim: str, material: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         source = self._find(question, claim, "claim")
         packet = {"nonce": secrets.token_hex(24), "statement": source["statement"], "scope": source["scope"],
                   "assumptions": source.get("assumptions", []), "material": material}
         request = self._add(question, "review_packet", {"claim": claim, "packet_sha256": identity(packet),
-                                                        "nonce": packet["nonce"]})
+                                                        "nonce": packet["nonce"]}, (claim,))
         return request, packet
 
     def record_review_trace(self, question: str, request: str, packet: dict[str, Any], trace: bytes) -> str:
@@ -378,13 +377,10 @@ class Discovery:
                 AND (json_extract(payload,'$.packet')=? OR json_extract(payload,'$.session')=?)""",
                           (request, session)).fetchone():
                 raise RIError("review packet or reviewer session is already consumed")
-            artifact = self.ledger._put(db, trace)
+            artifact = self._private_asset(db, trace)
             payload = {"claim": pending["claim"], "packet": request, "session": session, "trace": artifact,
                        "qualification": "MODEL_TRACE_CHECKED", **{field: required(answer[field]) for field in dimensions}}
-            identifier = identity(["discovery-v1", question, "verified_review", payload])
-            db.execute("INSERT INTO discovery_records VALUES (?, ?, ?, ?)",
-                       (identifier, question, "verified_review", canonical(payload)))
-        return identifier
+            return self._write_record(db, question, "verified_review", payload, (request, artifact))
 
     def counterexample(self, question: str, claim: str, assessment: str, scope: str) -> str:
         self._find(question, claim, "claim")
@@ -392,7 +388,7 @@ class Discovery:
         if result["verdict"] != "OPPOSES" or result["qualification"] != "PROTOCOL_VERIFIED":
             raise RIError("counterexample requires a qualified opposing assessment")
         return self._add(question, "counterexample", {"claim": claim, "assessment": assessment,
-                                                      "scope": required(scope)})
+                                                      "scope": required(scope)}, (claim, assessment))
 
     def revise_claim(self, question: str, original: str, revised: str, counterexample: str, resolution: str) -> str:
         before = self._find(question, original, "claim")
@@ -405,7 +401,8 @@ class Discovery:
         if order.index(revised) <= order.index(original):
             raise RIError("claim revision must reference a newer claim")
         return self._add(question, "claim_revision", {"original": original, "revised": revised,
-                    "counterexample": counterexample, "resolution": required(resolution)})
+                    "counterexample": counterexample, "resolution": required(resolution)},
+                         (original, revised, counterexample))
 
     def _hypothesis(self, question: str, hypothesis: str) -> None:
         with self.ledger.transaction(write=False) as db:
@@ -418,12 +415,32 @@ class Discovery:
                 return item
         raise RIError(f"unknown {kind} for this research question")
 
-    def _add(self, question: str, kind: str, payload: dict[str, Any]) -> str:
-        identifier = identity(["discovery-v1", question, kind, payload])
+    def _add(self, question: str, kind: str, payload: dict[str, Any], sources: tuple[str, ...] = ()) -> str:
         with self.ledger.transaction() as db:
-            db.execute("INSERT INTO discovery_records VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
-                       (identifier, question, kind, canonical(payload)))
+            return self._write_record(db, question, kind, payload, sources)
+
+    def _write_record(self, db: sqlite3.Connection, question: str, kind: str,
+                      payload: dict[str, Any], sources: tuple[str, ...]) -> str:
+        for source in set(sources):
+            if db.execute("SELECT 1 FROM artifacts WHERE id=?", (source,)).fetchone():
+                continue
+            legacy = db.execute("SELECT kind,payload FROM discovery_records WHERE id=? AND question=?",
+                                (source, question)).fetchone()
+            if legacy is None:
+                raise RIError("discovery asset dependency is missing")
+            envelope = ["discovery-v1", question, legacy["kind"], from_json(legacy["payload"])]
+            if self._private_asset(db, canonical(envelope).encode()) != source:
+                raise RIError("legacy discovery record integrity check failed")
+        identifier = self._private_asset(db, canonical(["discovery-v1", question, kind, payload]).encode())
+        db.execute("INSERT INTO discovery_records VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                   (identifier, question, kind, canonical(payload)))
+        Campaigns._link_assets(db, identifier, *sources)
         return identifier
+
+    def _private_asset(self, db: sqlite3.Connection, content: bytes) -> str:
+        artifact = self.ledger._put(db, content)
+        Campaigns._classify(db, artifact, list(Sensitivity).index(Sensitivity.PRIVATE))
+        return artifact
 
 
 def _scientific_verdict(rules: dict[str, Any], observation: dict[str, Any]) -> str:

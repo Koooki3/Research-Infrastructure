@@ -576,8 +576,12 @@ class Campaigns:
     def _derive(self, db: sqlite3.Connection, campaign: sqlite3.Row, proposal: sqlite3.Row,
                 artifact: str, *additional: str) -> None:
         self._classify(db, artifact, list(Sensitivity).index(Sensitivity(campaign["sensitivity"])))
-        for source in {campaign["dataset"], campaign["evaluator"], proposal["baseline"], proposal["candidate"],
-                       *additional} - {artifact}:
+        self._link_assets(db, artifact, campaign["dataset"], campaign["evaluator"], proposal["baseline"],
+                          proposal["candidate"], *additional)
+
+    @staticmethod
+    def _link_assets(db: sqlite3.Connection, artifact: str, *sources: str) -> None:
+        for source in set(sources) - {artifact}:
             db.execute("INSERT INTO artifact_dependencies VALUES (?, ?) ON CONFLICT DO NOTHING", (artifact, source))
 
     def _disposition(self, db: sqlite3.Connection, row: sqlite3.Row, proposal: sqlite3.Row,
@@ -748,20 +752,26 @@ class Campaigns:
         db.execute("INSERT INTO artifact_sensitivity VALUES (?, ?) ON CONFLICT DO NOTHING", (artifact, rank))
 
     @staticmethod
+    def _artifact_rank(db: sqlite3.Connection, artifact: str) -> int | None:
+        if not has_table(db, "artifact_sensitivity"):
+            return None
+        if has_table(db, "artifact_dependencies"):
+            level = db.execute("""WITH RECURSIVE ancestry(id) AS (SELECT ? UNION
+                SELECT d.source FROM artifact_dependencies d JOIN ancestry a ON d.derived=a.id)
+                SELECT MAX(s.rank) FROM artifact_sensitivity s JOIN ancestry a ON s.artifact=a.id""",
+                               (artifact,)).fetchone()[0]
+        else:
+            level = db.execute("SELECT MAX(rank) FROM artifact_sensitivity WHERE artifact=?",
+                               (artifact,)).fetchone()[0]
+        return int(level) if level is not None else None
+
+    @staticmethod
     def _sensitivity(db: sqlite3.Connection, campaign: sqlite3.Row, *artifacts: str) -> int:
         rank = list(Sensitivity).index(Sensitivity(campaign["sensitivity"]))
-        if has_table(db, "artifact_sensitivity"):
-            for asset in (campaign["dataset"], campaign["evaluator"], *artifacts):
-                if has_table(db, "artifact_dependencies"):
-                    level = db.execute("""WITH RECURSIVE ancestry(id) AS (SELECT ? UNION
-                        SELECT d.source FROM artifact_dependencies d JOIN ancestry a ON d.derived=a.id)
-                        SELECT MAX(s.rank) FROM artifact_sensitivity s JOIN ancestry a ON s.artifact=a.id""",
-                                       (asset,)).fetchone()[0]
-                else:
-                    level = db.execute("SELECT MAX(rank) FROM artifact_sensitivity WHERE artifact=?",
-                                       (asset,)).fetchone()[0]
-                if level is not None:
-                    rank = max(rank, int(level))
+        for asset in (campaign["dataset"], campaign["evaluator"], *artifacts):
+            level = Campaigns._artifact_rank(db, asset)
+            if level is not None:
+                rank = max(rank, level)
         return rank
 
     def _require_public(self, db: sqlite3.Connection, campaign: sqlite3.Row, *artifacts: str) -> None:
