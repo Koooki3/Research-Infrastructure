@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from . import __version__
 from .campaign import Campaigns
 from .contracts import RIError, canonical, from_json
 from .discovery import Discovery, ResearchPlan, ValidationContract
@@ -58,13 +59,17 @@ def public_feedback(ledger: Ledger, run: str) -> dict[str, Any]:
 
 def research_overview(ledger: Ledger, question: str, *, remaining_ms: int | None = None) -> dict[str, Any]:
     discovery = Discovery(ledger)
-    bundle = discovery.export_bundle(question, audience="public", public_only=True)
-    next_pending = (Discovery._select_next_plan(bundle["plans"], remaining_ms, bound=False)
-                    if remaining_ms is not None else None)
-    inbox = Campaigns(ledger).list_agent_inbox(question, public_only=True)
+    campaigns = Campaigns(ledger)
+    with ledger.transaction(write=False) as db:
+        bundle = discovery._public_projection_in_tx(db, question, public_only=True)
+        bundle.pop("records", None)
+        next_pending = (Discovery._select_next_plan(bundle["plans"], remaining_ms, bound=False)
+                        if remaining_ms is not None else None)
+        inbox = campaigns._list_agent_inbox_in_tx(db, question, public_only=True)
     return {
         "question": question,
         "authority_boundary": "TRUSTED_LOCAL_API_ONLY",
+        "snapshot_consistency": "SINGLE_READ_TRANSACTION",
         "redacted_private_records": bundle["redacted_private_records"],
         "plans": bundle["plans"],
         "next_affordable_pending_plan": next_pending,
@@ -242,7 +247,7 @@ def serve_mcp(ledger_path: Path) -> None:
         if method == "initialize":
             negotiated = True
             response["result"] = {"protocolVersion": PROTOCOL, "capabilities": {"tools": {"listChanged": False}},
-                                  "serverInfo": {"name": SERVER, "version": "0.5.1"}}
+                                  "serverInfo": {"name": SERVER, "version": __version__}}
         elif method == "ping":
             response["result"] = {}
         elif ready and method == "tools/list":

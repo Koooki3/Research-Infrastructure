@@ -10,7 +10,7 @@ from typing import Any
 from .campaign import validate_config
 from .contracts import RIError, digest, from_json, read_artifact
 
-EWK_SHA256 = "c52e4a6f991f741931aa47997632672b8d00263cfa1687a314cb6c877bcb6d9f"
+EWK_SHA256 = "eea81538bb57e0f6224424513a39a6d15aeb33a7c415148220bd8c2244a180c1"
 CANDIDATE = "candidate.json"
 
 

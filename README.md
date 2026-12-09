@@ -1,6 +1,6 @@
 # Research Infrastructure
 
-RI (`0.5.1.dev0`) is a zero-dependency local research ledger and experimental runtime. It freezes evaluation contracts, metric definitions, and dataset split identities, measures candidate changes under a soft wall-time budget, and preserves tamper-evident evidence for promotions, rejections, counterexamples, and atomic replayable research packages.
+RI (`0.5.2.dev0`) is a zero-dependency local research ledger and experimental runtime. It freezes evaluation contracts, metric definitions, and dataset split identities, enforces transactional multi-operator inbox approvals and unified default-closed visibility, measures candidate changes under a soft wall-time budget, and preserves tamper-evident evidence for promotions, rejections, counterexamples, and DB-free score-replayable research packages.
 
 ## Quick start
 
@@ -12,13 +12,14 @@ python -m ri demo
 python examples/ode_search.py --workspace work/ode --rounds 2
 python examples/ode_search.py --workspace work/ode --rounds 4
 python examples/multidim_flow_study.py --work work/v06-multidim
+python examples/noncommuting_flow_study.py --work work/v07-noncommuting
 ```
 
 Key CLI command groups:
-- `python -m ri campaign --help`: grants, `set-question-visibility` (default-closed), frozen splits (`register-split` with explicit `OPEN_REPLAY` vs `OPERATOR_DECLARED_SEALED` exposure modes), `MetricContract`-bound campaigns, one-shot final/confirmatory authorizations (`authorize-final`, `revoke-final`), Agent inbox review (`inbox`, `accept-proposal`, `reject-proposal`), execution, recovery, and public feedback publishing.
-- `python -m ri discovery --help`: literature snapshots, formal integer-polynomial identities (`verify-identity`), metric-bound plans and assessments, structured empirical propositions (`propositions`), claim lifecycle states (`claims`), counterexamples, revisions, atomic replayable research package export (`export`), and offline verification (`verify-package`).
-- `python -m ri agent --help`: least-privilege public interface (`brief`, `feedback`, `overview`, `propose-plan`, `propose-candidate`, `mcp`) writing only to `agent_inbox` and reading only explicitly `PUBLIC` non-holdout projections.
-- `python -m ri engineering --help`: detached candidate worktree staging, pinned EI guard checks, and local capability resolution.
+- `python -m ri campaign --help`: grants, `set-question-visibility` (default-closed, authority-checked, revocable `PUBLIC -> PRIVATE`), frozen splits (`register-split` with explicit `OPEN_REPLAY` vs `OPERATOR_DECLARED_SEALED` exposure modes), `MetricContract`-bound campaigns, one-shot final/confirmatory authorizations (`authorize-final`, `revoke-final`), transactional Agent inbox review (`inbox`, `accept-proposal`, `reject-proposal` with separated internal `--reason` and explicit `--public-note`), execution, recovery, and public feedback publishing.
+- `python -m ri discovery --help`: literature snapshots (with explicit `content_kind`), formal integer-polynomial identities (`verify-identity`), metric-bound plans and assessments, structured empirical propositions (`propositions`, scoped opposition matching), 3-axis claim lifecycle states (`claims`: `creation_qualification`, `lifecycle`, `current_evidence_status`), counterexamples, atomic single-successor revisions, research package export (`export`: `SUMMARY_ONLY` / `CHECKSUM_VERIFIED_PACKAGE`), checksum verification (`verify-package`), and DB-free raw receipt score replay (`replay-package` -> `SCORE_REPLAY_VERIFIED`).
+- `python -m ri agent --help`: least-privilege public interface (`brief`, `feedback`, `overview`, `propose-plan`, `propose-candidate`, `mcp`) writing only to `agent_inbox` and reading only explicitly `PUBLIC` non-holdout projections from a single consistent read transaction.
+- `python -m ri engineering --help`: detached candidate worktree staging, pinned EI guard checks (`Koooki3/Engineering-Infrastructure@5552f0bf` with `strict_instruction_inventory`), and local capability resolution.
 
 ## Capability and permission matrix
 
@@ -39,4 +40,4 @@ Keep `main` linear, verified, and releasable:
 
 ## Validation and design records
 
-[v0.5.1 / v0.6 closure & 4D adoption](outputs/RI-v0.5.1-v0.6-validation.md) · [v0.5 snapshot](outputs/RI-v0.5-validation.md) · [v0.3 study](outputs/RI-v0.3-validation.md) · [v0.2 architecture](outputs/RI-v0.2-design.md) · [v0.1 ablation](outputs/RI-ablation-report.md)
+[v0.5.2 / v0.7 closure & non-commuting bridge](outputs/RI-v0.5.2-v0.7-validation.md) · [v0.5.1 / v0.6 closure & 4D adoption](outputs/RI-v0.5.1-v0.6-validation.md) · [v0.5 snapshot](outputs/RI-v0.5-validation.md) · [v0.3 study](outputs/RI-v0.3-validation.md) · [v0.2 architecture](outputs/RI-v0.2-design.md) · [v0.1 ablation](outputs/RI-ablation-report.md)

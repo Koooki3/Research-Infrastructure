@@ -1,22 +1,28 @@
-"""Export and verify atomic, audience-checked reproducible research packages from an RI ledger."""
+"""Export, verify, and replay atomic, audience-checked research packages from an RI ledger."""
 from __future__ import annotations
 
 import json
 import os
 import secrets
 import shutil
+import statistics
 import subprocess
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
 from . import __version__
 from .campaign import Campaigns
-from .contracts import RIError, canonical, digest, from_json
-from .discovery import Discovery
+from .contracts import Protocol, RIError, canonical, digest, from_json, identity
+from .discovery import Discovery, _scientific_verdict
 from .execution_contract import environment
 from .ledger import Ledger
+from .receipts import verified_decision
 
-PACKAGE_MODES = ("SUMMARY_ONLY", "REPLAYABLE_PACKAGE")
+PACKAGE_MODES = ("SUMMARY_ONLY", "CHECKSUM_VERIFIED_PACKAGE")
+_DEPRECATED_MODE_ALIASES = {"REPLAYABLE_PACKAGE": "CHECKSUM_VERIFIED_PACKAGE"}
+INTEGRITY_SCOPE = "INTERNAL_MANIFEST_CHECKSUM_ONLY_NOT_HMAC_ROOT"
+PUBLISH_SEMANTICS = "SAME_FILESYSTEM_ATOMIC_RENAME_NOT_FSYNC_CRASH_DURABLE"
 
 
 def _git_revision(root: Path | None) -> str | None:
@@ -30,6 +36,16 @@ def _git_revision(root: Path | None) -> str | None:
         return None
 
 
+def _assert_no_symlinks(root: Path) -> None:
+    if root.is_symlink():
+        raise RIError("research package root must not be a symlink")
+    for current, dirs, filenames in os.walk(root, followlinks=False):
+        base = Path(current)
+        for name in (*dirs, *filenames):
+            if (base / name).is_symlink():
+                raise RIError(f"research package must not contain symlinks: {name}")
+
+
 def export_research_package(
     ledger: Ledger,
     question: str,
@@ -37,17 +53,18 @@ def export_research_package(
     *,
     audience: str = "operator",
     public_only: bool = False,
-    package_mode: str = "REPLAYABLE_PACKAGE",
+    package_mode: str = "CHECKSUM_VERIFIED_PACKAGE",
     replay_command: str | None = None,
     formulas: tuple[str, ...] = (),
     repo_root: Path | None = None,
     approve_public_metadata: bool = False,
 ) -> dict[str, Any]:
-    """Atomically write an immutable, checksum-verified research package from one read transaction."""
+    """Atomically publish an immutable, checksum-verified research package from one read transaction."""
     if audience not in {"operator", "public"}:
         raise RIError("audience must be operator or public")
-    if package_mode not in PACKAGE_MODES:
-        raise RIError("package_mode must be SUMMARY_ONLY or REPLAYABLE_PACKAGE")
+    canonical_mode = _DEPRECATED_MODE_ALIASES.get(package_mode, package_mode)
+    if canonical_mode not in PACKAGE_MODES:
+        raise RIError("package_mode must be SUMMARY_ONLY or CHECKSUM_VERIFIED_PACKAGE")
     destination = destination.resolve()
     if destination.exists():
         raise RIError("export destination already exists; specify a fresh path or revision directory")
@@ -56,6 +73,7 @@ def export_research_package(
     exported_assets: dict[str, bytes] = {}
     omitted_assets: list[dict[str, str]] = []
     frozen_executions: list[dict[str, Any]] = []
+    frozen_protocols: dict[str, dict[str, Any]] = {}
 
     with ledger.transaction(write=False) as db:
         qrow = db.execute("SELECT statement FROM questions WHERE id=?", (question,)).fetchone()
@@ -93,20 +111,35 @@ def export_research_package(
             }
         question_text = str(qrow["statement"])
 
-        if package_mode == "REPLAYABLE_PACKAGE":
+        if canonical_mode == "CHECKSUM_VERIFIED_PACKAGE":
             asset_ids: set[str] = set()
             run_ids: set[str] = set()
+            campaign_ids: set[str] = set()
             for rec in records:
                 if rec["kind"] == "trial_binding":
                     inputs = rec.get("inputs") or {}
                     for field in ("evaluator", "dataset", "baseline", "candidate"):
                         if isinstance(inputs.get(field), str):
                             asset_ids.add(inputs[field])
+                    if isinstance(rec.get("campaign"), str):
+                        campaign_ids.add(rec["campaign"])
                 elif rec["kind"] == "observation" and rec.get("qualification") == "RECEIPT_VERIFIED":
                     if isinstance(rec.get("locator"), str):
                         asset_ids.add(rec["locator"])
                     if isinstance(rec.get("run"), str):
                         run_ids.add(rec["run"])
+            for camp_id in sorted(campaign_ids):
+                crow = db.execute(
+                    "SELECT protocol_id, protocol, evaluator, dataset, execution_contract FROM campaigns WHERE id=?",
+                    (camp_id,),
+                ).fetchone()
+                if crow is not None:
+                    frozen_protocols[str(crow["protocol_id"])] = {
+                        "protocol": from_json(crow["protocol"]),
+                        "evaluator": str(crow["evaluator"]),
+                        "dataset": str(crow["dataset"]),
+                        "contract": str(crow["execution_contract"]),
+                    }
             for run_id in sorted(run_ids):
                 rrow = db.execute("SELECT id, trial, generation, mode, execution FROM campaign_runs WHERE id=?",
                                   (run_id,)).fetchone()
@@ -126,6 +159,7 @@ def export_research_package(
     include_extra_meta = (audience == "operator") or approve_public_metadata
     effective_replay = replay_command if include_extra_meta else None
     effective_formulas = list(formulas) if include_extra_meta else []
+    effective_code_rev = _git_revision(repo_root) if include_extra_meta else None
     export_env = environment() if audience == "operator" else {"export_policy": "MINIMIZED_PUBLIC"}
 
     lines = [
@@ -133,42 +167,50 @@ def export_research_package(
         "",
         f"- **Question ID**: `{question}`",
         f"- **RI Version**: `{__version__}`",
-        f"- **Package Mode**: `{package_mode}`",
+        f"- **Package Mode**: `{canonical_mode}`",
+        f"- **Integrity Scope**: `{INTEGRITY_SCOPE}`",
+        f"- **Publish Semantics**: `{PUBLISH_SEMANTICS}`",
         f"- **Audience**: `{audience}` (redacted private records: `{bundle['redacted_private_records']}`)",
-        f"- **Code Revision**: `{_git_revision(repo_root) or 'UNRECORDED'}`",
+        f"- **Code Revision**: `{effective_code_rev or 'UNRECORDED'}`",
         f"- **Replay Entrypoint**: `{effective_replay or 'NONE_SPECIFIED'}`",
         "",
         "## 1. Mechanically Verified Empirical Propositions",
         "",
     ]
     if bundle["propositions"]:
-        lines.append("| Proposition | Metric | Unit | Aggregation | Threshold | Initial | Current | Holdout Attestation |")
-        lines.append("|---|---|---|---|---|---|---|---|")
+        lines.append("| Proposition | Metric | Unit | Aggregation | Threshold | Created | Evidence Status | Related Opps | Holdout Attestation |")
+        lines.append("|---|---|---|---|---|---|---|---|---|")
         for prop in bundle["propositions"]:
             cur = prop.get("current_state", {})
+            rel_count = len(cur.get("related_hypothesis_oppositions", []))
             lines.append(
                 f"| `{prop['id'][:12]}` | `{prop['metric']}` | `{prop['unit']}` | `{prop['aggregation']}` | "
-                f"`{prop['threshold']}` | `{prop['qualification']}` | `{cur.get('current_status', prop['qualification'])}` | "
-                f"`{prop.get('holdout_attestation', 'NONE')}` |"
+                f"`{prop['threshold']}` | `{prop['qualification']}` | "
+                f"`{cur.get('current_evidence_status', cur.get('current_status', prop['qualification']))}` | "
+                f"`{rel_count}` | `{prop.get('holdout_attestation', 'NONE')}` |"
             )
     else:
         lines.append("_No verified empirical propositions recorded._")
-    lines.extend(["", "## 2. Active & Contested Scientific Claims (Narrative Interpretations)", ""])
+    lines.extend(["", "## 2. Active & Contested Scientific Claims (3-Axis Status: Lifecycle / Evidence / Created)", ""])
     if bundle["active_claims"]:
         for claim in bundle["active_claims"]:
+            lc = claim["lifecycle"]
             lines.append(
-                f"- **[ACTIVE / {claim['qualification']}]** `{claim['id'][:12]}`: {claim['statement']} "
-                f"(Scope: {claim['scope']}; Narrative: `{claim['narrative_qualification']}`)"
+                f"- **[lifecycle=ACTIVE | evidence={lc.get('current_evidence_status', 'UNKNOWN')} | "
+                f"created={claim['qualification']}]** `{claim['id'][:12]}`: {claim['statement']} "
+                f"(Scope: {claim['scope']}; Scientifically uncontested: `{lc.get('scientifically_uncontested', False)}`; "
+                f"Narrative: `{claim['narrative_qualification']}`)"
             )
     else:
-        lines.append("_No active uncontested claims._")
+        lines.append("_No active claims._")
     if bundle["contested_claims"]:
         lines.append("")
-        lines.append("### Contested Claims (Unresolved Counterexamples or Oppositions)")
+        lines.append("### Contested Claims (Unresolved Counterexamples or Unaddressed Direct Oppositions)")
         for claim in bundle["contested_claims"]:
             lc = claim["lifecycle"]
             lines.append(
-                f"- **[CONTESTED]** `{claim['id'][:12]}`: {claim['statement']} "
+                f"- **[lifecycle=CONTESTED | evidence={lc.get('current_evidence_status', 'CONTESTED')} | "
+                f"created={claim['qualification']}]** `{claim['id'][:12]}`: {claim['statement']} "
                 f"(Unresolved counterexamples: `{len(lc['unresolved_counterexamples'])}`, "
                 f"Unaddressed oppositions: `{len(lc['unaddressed_oppositions'])}`, "
                 f"Redacted contestation: `{lc.get('has_redacted_contestation', False)}`)"
@@ -178,8 +220,9 @@ def export_research_package(
         for claim in bundle["superseded_claims"]:
             sup = claim["lifecycle"].get("superseded_by")
             sup_label = sup[:12] if isinstance(sup, str) else "REDACTED"
+            fork_flag = " [HISTORICAL_FORK]" if claim["lifecycle"].get("has_historical_fork") else ""
             lines.append(
-                f"- **[SUPERSEDED by `{sup_label}`]** `{claim['id'][:12]}`: {claim['statement']}"
+                f"- **[SUPERSEDED by `{sup_label}`{fork_flag}]** `{claim['id'][:12]}`: {claim['statement']}"
             )
     lines.extend(["", "## 4. Counterexamples", ""])
     if bundle["counterexamples"]:
@@ -220,7 +263,7 @@ def export_research_package(
         files: dict[str, str] = {}
         (staging / "report.md").write_bytes(report_bytes)
         files["report.md"] = digest(report_bytes)
-        if package_mode == "REPLAYABLE_PACKAGE":
+        if canonical_mode == "CHECKSUM_VERIFIED_PACKAGE":
             records_bytes = json.dumps(records, indent=2, sort_keys=True).encode("utf-8")
             (staging / "records.json").write_bytes(records_bytes)
             files["records.json"] = digest(records_bytes)
@@ -231,16 +274,22 @@ def export_research_package(
                     (assets_dir / asset_id).write_bytes(raw)
                     files[f"assets/{asset_id}"] = digest(raw)
         bundle_sha = digest(canonical(bundle).encode())
+        replay_available = (canonical_mode == "CHECKSUM_VERIFIED_PACKAGE" and not omitted_assets)
         manifest: dict[str, Any] = {
             "schema": 2,
             "ri_version": __version__,
-            "package_mode": package_mode,
+            "package_mode": canonical_mode,
+            "capability": canonical_mode,
+            "integrity_scope": INTEGRITY_SCOPE,
+            "publish_semantics": PUBLISH_SEMANTICS,
+            "replay_available": replay_available,
             "audience": audience,
             "question_id": question,
             "question": question_text,
-            "code_revision": _git_revision(repo_root),
+            "code_revision": effective_code_rev,
             "export_environment": export_env,
             "frozen_executions": frozen_executions,
+            "frozen_protocols": frozen_protocols,
             "replay_command": effective_replay,
             "formulas": effective_formulas,
             "redacted_private_records": bundle["redacted_private_records"],
@@ -271,7 +320,11 @@ def export_research_package(
 
     return {
         "destination": str(destination),
-        "package_mode": package_mode,
+        "package_mode": canonical_mode,
+        "capability": canonical_mode,
+        "integrity_scope": INTEGRITY_SCOPE,
+        "publish_semantics": PUBLISH_SEMANTICS,
+        "replay_available": replay_available,
         "manifest_sha256": digest(manifest_bytes),
         "report_sha256": digest(report_bytes),
         "counts": manifest["counts"],
@@ -283,18 +336,35 @@ def export_research_package(
     }
 
 
-def verify_research_package(package_dir: Path) -> dict[str, Any]:
-    """Independently verify an exported research package without touching the original ledger DB."""
+def verify_research_package(package_dir: Path, *, expected_manifest_sha256: str | None = None) -> dict[str, Any]:
+    """Independently verify package file checksums and structure without touching the original ledger DB.
+
+    Without an external operator-held expected_manifest_sha256, this checks internal consistency
+    only (INTERNAL_MANIFEST_CHECKSUM_ONLY_NOT_HMAC_ROOT), not HMAC root authenticity.
+    """
+    _assert_no_symlinks(package_dir)
     root = package_dir.resolve(strict=True)
+    if not root.is_dir():
+        raise RIError("research package path must be a directory")
     manifest_path = root / "manifest.json"
     if not manifest_path.is_file():
         raise RIError("research package is missing manifest.json")
-    manifest = from_json(manifest_path.read_bytes())
+    manifest_bytes = manifest_path.read_bytes()
+    manifest_sha = digest(manifest_bytes)
+    if expected_manifest_sha256 is not None and manifest_sha != expected_manifest_sha256:
+        raise RIError("research package manifest digest does not match expected trusted digest")
+    manifest = from_json(manifest_bytes)
     if not isinstance(manifest, dict) or manifest.get("schema") != 2:
         raise RIError("unsupported research package manifest schema")
+    raw_mode = str(manifest.get("package_mode", ""))
+    canonical_mode = _DEPRECATED_MODE_ALIASES.get(raw_mode, raw_mode)
+    if canonical_mode not in PACKAGE_MODES:
+        raise RIError("unsupported research package mode")
     files = manifest.get("files")
     if not isinstance(files, dict) or "report.md" not in files:
         raise RIError("research package manifest is missing file checksums")
+    if canonical_mode == "CHECKSUM_VERIFIED_PACKAGE" and "records.json" not in files:
+        raise RIError("checksum-verified research package is missing records.json")
     if digest(canonical(manifest["bundle"]).encode()) != manifest.get("bundle_sha256"):
         raise RIError("research package bundle digest mismatch")
     checked = 0
@@ -302,9 +372,14 @@ def verify_research_package(package_dir: Path) -> dict[str, Any]:
         if not isinstance(rel, str) or ".." in Path(rel).parts or Path(rel).is_absolute():
             raise RIError("invalid relative file path in research package manifest")
         target = root / rel
-        if not target.is_file():
-            raise RIError(f"missing research package file: {rel}")
-        actual = digest(target.read_bytes())
+        if target.is_symlink() or not target.is_file():
+            raise RIError(f"missing or invalid research package file: {rel}")
+        resolved_target = target.resolve(strict=True)
+        try:
+            resolved_target.relative_to(root)
+        except ValueError as error:
+            raise RIError(f"path escapes research package root: {rel}") from error
+        actual = digest(resolved_target.read_bytes())
         if actual != expected_sha:
             raise RIError(f"tampered research package file: {rel}")
         if rel.startswith("assets/") and actual != Path(rel).name:
@@ -316,8 +391,134 @@ def verify_research_package(package_dir: Path) -> dict[str, Any]:
         raise RIError("unexpected or untracked files in research package")
     return {
         "verified": True,
-        "package_mode": manifest["package_mode"],
+        "package_mode": canonical_mode,
+        "capability": canonical_mode,
+        "integrity_scope": INTEGRITY_SCOPE,
+        "trusted_manifest_pinned": expected_manifest_sha256 is not None,
         "audience": manifest["audience"],
         "files_checked": checked,
+        "manifest_sha256": manifest_sha,
         "bundle_sha256": manifest["bundle_sha256"],
     }
+
+
+def replay_research_package(package_dir: Path, *, expected_manifest_sha256: str | None = None) -> dict[str, Any]:
+    """Independently verify frozen inputs, raw receipt scores, signed effects, and verdicts without the DB (F75).
+
+    Does not execute untrusted evaluator code and does not require the operator HMAC key; reports
+    SCORE_REPLAY_VERIFIED only when every exported observation and bound assessment passes full
+    raw-stream recomputation with zero omitted assets.
+    """
+    verified = verify_research_package(package_dir, expected_manifest_sha256=expected_manifest_sha256)
+    root = package_dir.resolve(strict=True)
+    manifest = from_json((root / "manifest.json").read_bytes())
+    omitted = manifest.get("omitted_assets") or []
+    if verified["package_mode"] != "CHECKSUM_VERIFIED_PACKAGE":
+        return {
+            **verified,
+            "replay_available": False,
+            "capability": "SUMMARY_ONLY",
+            "reason": "SUMMARY_ONLY package does not include records or frozen execution receipts",
+        }
+    if omitted:
+        return {
+            **verified,
+            "replay_available": False,
+            "capability": "CHECKSUM_VERIFIED_PACKAGE",
+            "reason": "sensitive or non-public assets were omitted; full score replay unavailable",
+            "omitted_assets": omitted,
+        }
+    question_id = str(manifest["question_id"])
+    records = from_json((root / "records.json").read_bytes())
+    if not isinstance(records, list):
+        raise RIError("records.json must be a list of discovery records")
+    by_id: dict[str, dict[str, Any]] = {}
+    for rec in records:
+        if not isinstance(rec, dict) or not isinstance(rec.get("id"), str) or not isinstance(rec.get("kind"), str):
+            raise RIError("malformed record in records.json")
+        payload = {k: v for k, v in rec.items() if k not in {"id", "kind"}}
+        if identity(["discovery-v1", question_id, rec["kind"], payload]) != rec["id"]:
+            raise RIError(f"discovery record identity mismatch in records.json: {rec['id']}")
+        by_id[rec["id"]] = rec
+
+    frozen_protocols = manifest.get("frozen_protocols") or {}
+    parsed_protocols: dict[str, tuple[Protocol, dict[str, Any]]] = {}
+    for pid, pdoc in frozen_protocols.items():
+        if not isinstance(pdoc, dict) or not {"protocol", "evaluator", "dataset", "contract"}.issubset(pdoc):
+            raise RIError(f"malformed frozen protocol entry: {pid}")
+        spec = Protocol.parse(pdoc["protocol"])
+        expected_pid = identity(["local-campaign-protocol-v1", canonical(asdict(spec)),
+                                 pdoc["evaluator"], pdoc["dataset"], pdoc["contract"]])
+        if expected_pid != pid:
+            raise RIError(f"frozen protocol digest mismatch: {pid}")
+        parsed_protocols[pid] = (spec, pdoc)
+
+    assets_dir = root / "assets"
+    replayed_obs = 0
+    for rec in records:
+        if rec["kind"] != "observation" or rec.get("qualification") != "RECEIPT_VERIFIED":
+            continue
+        locator = rec.get("locator")
+        if not isinstance(locator, str) or not (assets_dir / locator).is_file():
+            raise RIError("missing execution receipt asset required for score replay")
+        envelope = from_json((assets_dir / locator).read_bytes())
+        if (not isinstance(envelope, dict) or set(envelope) != {"payload", "tag", "version"}
+                or envelope["version"] != 1 or not isinstance(envelope["payload"], str)):
+            raise RIError("invalid execution receipt envelope in research package")
+        receipt = from_json(envelope["payload"])
+        if receipt["trial"] != rec["trial"] or receipt["run"] != rec["run"]:
+            raise RIError("receipt trial/run disagrees with recorded observation")
+        if receipt["inputs"] != rec.get("inputs"):
+            raise RIError("receipt input hashes disagree with recorded observation")
+        for field in ("evaluator", "dataset", "baseline", "candidate"):
+            asset_sha = receipt["inputs"][field]
+            if not (assets_dir / asset_sha).is_file():
+                raise RIError(f"missing frozen input asset {field}: {asset_sha}")
+        proto_id = receipt["inputs"]["protocol"]
+        if proto_id not in parsed_protocols:
+            raise RIError(f"missing frozen protocol for score replay: {proto_id}")
+        spec, pdoc = parsed_protocols[proto_id]
+        if pdoc["evaluator"] != receipt["inputs"]["evaluator"] or pdoc["dataset"] != receipt["inputs"]["dataset"]:
+            raise RIError("frozen protocol inputs disagree with receipt inputs")
+        obs_payload = receipt["observation"]
+        verified_decision(spec, obs_payload)
+        direction = 1 if spec.direction == "max" else -1
+        effects = ([direction * (after - before) for _, before, after in obs_payload["scores"]]
+                   if obs_payload["outcome"] == "ok" else [])
+        expected_summary = (
+            {"n": len(effects), "min": min(effects), "mean": statistics.fmean(effects),
+             "median": statistics.median(effects), "max": max(effects),
+             "gap_to_promotion": max(0, spec.promote_delta - min(effects))}
+            if effects else None
+        )
+        if expected_summary != rec.get("signed_effect"):
+            raise RIError("recomputed signed_effect from raw receipt stdout disagrees with observation")
+        replayed_obs += 1
+
+    reverified_assessments = 0
+    for rec in records:
+        if rec["kind"] != "assessment" or not rec.get("binding"):
+            continue
+        binding = by_id.get(str(rec["binding"]))
+        if binding is None or binding["kind"] != "trial_binding":
+            raise RIError("assessment references missing trial_binding in records.json")
+        obs_refs = [by_id[oid] for oid in rec["evidence"] if oid in by_id
+                    and by_id[oid].get("qualification") == "RECEIPT_VERIFIED"]
+        if len(obs_refs) != 1:
+            raise RIError("bound assessment missing verified observation in records.json")
+        expected_verdict = _scientific_verdict(binding["validation"], obs_refs[0])
+        if rec["verdict"] != expected_verdict:
+            raise RIError("recomputed scientific verdict disagrees with recorded assessment")
+        reverified_assessments += 1
+
+    return {
+        **verified,
+        "replay_available": True,
+        "capability": "SCORE_REPLAY_VERIFIED",
+        "hmac_verified": False,
+        "trust_root": "OPERATOR_KEY_NOT_EXPORTED_INTERNAL_CONSISTENCY_AND_RAW_SCORE_REPLAY_ONLY",
+        "records_verified": len(records),
+        "observations_replayed": replayed_obs,
+        "assessments_reverified": reverified_assessments,
+    }
+

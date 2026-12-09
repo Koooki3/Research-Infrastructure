@@ -72,6 +72,8 @@ jobs:
       - run: python evaluation/science_benchmark.py
       - name: Run 4D correlated multidimensional flow adoption study
         run: python examples/multidim_flow_study.py --work "$RUNNER_TEMP/ri-v06-multidim"
+      - name: Run v0.7 non-commuting 4D flow theoretical bridge study
+        run: python examples/noncommuting_flow_study.py --work "$RUNNER_TEMP/ri-v07-noncommuting"
       - name: Replay the published synthetic Gaussian study
         run: |
           python examples/flow_discovery.py --work "$RUNNER_TEMP/ri-public-replay" --ewk work/ci-ei/ewk.py

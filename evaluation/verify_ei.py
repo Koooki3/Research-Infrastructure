@@ -8,7 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PINS = {
-    "ewk.py": "c52e4a6f991f741931aa47997632672b8d00263cfa1687a314cb6c877bcb6d9f",
+    "ewk.py": "eea81538bb57e0f6224424513a39a6d15aeb33a7c415148220bd8c2244a180c1",
     "lifecycle.py": "c7a3502effc692e948ebc98cd3bcec5444ea44a6d4350935bb6b75610b7c1666",
 }
 

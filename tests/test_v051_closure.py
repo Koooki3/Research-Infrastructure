@@ -111,11 +111,13 @@ class V051ClosureTests(unittest.TestCase):
         # Agent plan goes to inbox ONLY, NOT into authoritative Discovery plans!
         p_sub = agent_api.propose_plan(self.ledger, q, ResearchPlan(h, "inbox-plan", "d", "pilot", 0.5, 0.5, 2000))
         self.assertEqual(len(self.discovery.plan_states(q)), 0)
-        # Operator rejects with structured reason; Agent sees rejection in overview inbox
-        self.campaigns.reject_agent_proposal(p_sub["id"], self.key, "insufficient discriminator")
+        # Operator rejects with internal reason + explicit public_note; Agent sees public_note ONLY (F72)
+        self.campaigns.reject_agent_proposal(p_sub["id"], self.key, "internal operator note",
+                                             public_note="insufficient discriminator")
         over = agent_api.research_overview(self.ledger, q)
         self.assertEqual(over["inbox"][0]["status"], "REJECTED")
-        self.assertEqual(over["inbox"][0]["decision_reason"], "insufficient discriminator")
+        self.assertEqual(over["inbox"][0]["public_note"], "insufficient discriminator")
+        self.assertNotIn("decision_reason", over["inbox"][0])
         # Duplicate submit is deduplicated
         p_sub2 = agent_api.propose_plan(self.ledger, q, ResearchPlan(h, "inbox-plan", "d", "pilot", 0.5, 0.5, 2000))
         self.assertTrue(p_sub2["deduplicated"])
@@ -166,9 +168,29 @@ class V051ClosureTests(unittest.TestCase):
         self.assertEqual(p1_rec["evaluated_population"][0]["seeds"], [1, 2])
         self.assertEqual(p1_rec["qualification"], "PROTOCOL_SUPPORTED")
 
-        # Add two opposing assessments AFTER prop1 was created
-        a_neg1 = run_val(-4, "neg1", "OPPOSES")
-        a_neg2 = run_val(-5, "neg2", "OPPOSES")
+        # Add two direct opposing assessments on the SAME (baseline=0, candidate=4, metric=score) in an opposing regime
+        opp_ev = b"def score(config, dataset, seed): return -config['v'] + seed # opposing regime\n"
+        c_opp1 = self.campaigns.create(h, Protocol((3, 4), "max", 1, -1, 1, 4, 2), evaluator=opp_ev,
+                                       dataset=b'{"s":2}', initial=b'{"v":0}', key=self.key,
+                                       budget_ms=16_000, deadline=2000, sensitivity=Sensitivity.PUBLIC,
+                                       metric=self.metric)
+        c_opp2 = self.campaigns.create(h, Protocol((5, 6), "max", 1, -1, 1, 4, 2), evaluator=opp_ev,
+                                       dataset=b'{"s":3}', initial=b'{"v":0}', key=self.key,
+                                       budget_ms=16_000, deadline=2000, sensitivity=Sensitivity.PUBLIC,
+                                       metric=self.metric)
+
+        def run_opp(camp_id: str, label: str) -> str:
+            t = self.campaigns.propose(camp_id, canonical({"v": 4}).encode(), label,
+                                       expected=digest(b'{"v":0}'), expected_revision=0)
+            pl = self.discovery.plan(q, ResearchPlan(h, label, "d", "counterexample", 0.8, 0.8, 2000),
+                                     validation=ValidationContract("score", 2, -2, unit="pts", direction="max"))
+            self.discovery.bind_trial(q, pl, t)
+            res = execute(self.campaigns, t, "op", self.key, digest(opp_ev))
+            obs = self.discovery.observe_run(q, t, res["run"], self.key, label)
+            return self.discovery.assess(q, pl, "OPPOSES", label, [obs])
+
+        a_neg1 = run_opp(c_opp1, "neg1")
+        a_neg2 = run_opp(c_opp2, "neg2")
         # F63: old prop1 dynamically becomes CONTESTED (stale_due_to_new_oppositions=True)!
         pstates = self.discovery.proposition_states(q)
         self.assertEqual(pstates[prop1]["current_status"], "CONTESTED")

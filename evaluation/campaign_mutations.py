@@ -79,6 +79,41 @@ MUTATIONS = {
                                  'if False:\n            raise RIError(f"tampered research package file: {rel}")',
                                  "test_v051_closure.py",
                                  "test_f67_atomic_non_overwriting_replayable_package_and_offline_tamper_detection"),
+    "f71-atomic-inbox": ("ri/campaign.py",
+                         '            now = self.ledger.clock()\n'
+                         '            db.execute("INSERT INTO agent_inbox_decisions VALUES (?, \'ACCEPTED\', ?, ?, ?)",',
+                         '            db.commit()\n'
+                         '            now = self.ledger.clock()\n'
+                         '            db.execute("INSERT INTO agent_inbox_decisions VALUES (?, \'ACCEPTED\', ?, ?, ?)",',
+                         "test_v052_closure.py",
+                         "test_f71_transactional_inbox_accept_reject_race_crash_and_terminal_dedup"),
+    "f72-unified-question-visibility": ("ri/campaign.py",
+                                        'if (qrow is None or not self._is_question_public(db, str(qrow["question"]))\n'
+                                        '                or self._data_purpose(db, campaign["id"]) == DataPurpose.FINAL_HOLDOUT',
+                                        'if (self._data_purpose(db, campaign["id"]) == DataPurpose.FINAL_HOLDOUT',
+                                        "test_v052_closure.py",
+                                        "test_f72_unified_question_visibility_authority_revocation_and_public_notes"),
+    "f73-atomic-claim-revision": ("ri/discovery.py",
+                                  'CREATE UNIQUE INDEX IF NOT EXISTS discovery_claim_revision_once',
+                                  'CREATE INDEX IF NOT EXISTS discovery_claim_revision_once',
+                                  "test_v052_closure.py",
+                                  "test_f73_concurrent_revise_claim_prevents_fork_and_detects_legacy_fork"),
+    "f74-scoped-opposition-matching": ("ri/discovery.py",
+                                       'if metric is not None and isinstance(opp_metric, str) and opp_metric != metric:\n'
+                                       '                    related.append({"id": rec["id"], "reason": "DIFFERENT_METRIC", "metric": opp_metric})\n'
+                                       '                    continue',
+                                       'if False:\n'
+                                       '                    related.append({"id": rec["id"], "reason": "DIFFERENT_METRIC", "metric": opp_metric})\n'
+                                       '                    continue',
+                                       "test_v052_closure.py",
+                                       "test_f74_scoped_opposition_matching_and_three_axis_claim_status"),
+    "f75-trusted-manifest-pin": ("ri/report.py",
+                                 'if expected_manifest_sha256 is not None and manifest_sha != expected_manifest_sha256:\n'
+                                 '        raise RIError("research package manifest digest does not match expected trusted digest")',
+                                 'if False:\n'
+                                 '        raise RIError("research package manifest digest does not match expected trusted digest")',
+                                 "test_v052_closure.py",
+                                 "test_f75_package_tiers_symlink_rejection_and_db_free_score_replay"),
 }
 
 

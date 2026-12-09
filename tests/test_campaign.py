@@ -24,6 +24,9 @@ class CampaignTests(unittest.TestCase):
         from ri.discovery import LiteratureEvidence
 
         source_bytes = b'{"value":42}'
+        with self.ledger.transaction(write=False) as db:
+            q_id = db.execute("SELECT question FROM hypotheses WHERE id=?", (self.hypothesis,)).fetchone()[0]
+        self.campaigns.set_question_visibility(q_id, self.key, Sensitivity.PUBLIC)
         campaign = self.make_campaign(sensitivity=Sensitivity.PUBLIC, evaluator=self.evaluator + b"# distinct fixture\n",
                                       dataset=b"42", initial=source_bytes)
         self.assertEqual(self.campaigns.public_brief(campaign)["candidate_configuration"], {"value": 42})
@@ -439,7 +442,7 @@ def score(config, dataset, seed):
         self.campaigns.initialize()
         self.assertEqual(before, self.campaigns.evidence(trial, run, self.key))
         with self.ledger.transaction(write=False) as db:
-            self.assertEqual(4, db.execute("PRAGMA user_version").fetchone()[0])
+            self.assertEqual(5, db.execute("PRAGMA user_version").fetchone()[0])
         with self.assertRaisesRegex(RIError, "historical holdout"):
             self.campaigns.authorize_final(trial, self.key)
 
@@ -661,6 +664,9 @@ campaign_runner.execute(Campaigns(Ledger(Path(sys.argv[1]), lambda: 1000)), sys.
             with self.subTest(privacy=privacy):
                 with self.assertRaisesRegex(RIError, "PUBLIC campaign"):
                     self.campaigns.public_brief(self.make_campaign(sensitivity=privacy))
+        with self.ledger.transaction(write=False) as db:
+            q_id = db.execute("SELECT question FROM hypotheses WHERE id=?", (self.hypothesis,)).fetchone()[0]
+        self.campaigns.set_question_visibility(q_id, self.key, Sensitivity.PUBLIC)
         brief = self.campaigns.public_brief(self.make_campaign(sensitivity=Sensitivity.PUBLIC,
             evaluator=self.evaluator + b"# public fixture\n", dataset=b"100", initial=b'{"value":100}'))
         self.assertEqual(set(brief), {"campaign", "candidate_configuration", "incumbent", "incumbent_revision",

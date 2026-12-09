@@ -84,6 +84,11 @@ class Discovery:
                 ON discovery_records(json_extract(payload,'$.packet')) WHERE kind='verified_review'""")
             db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS discovery_reviewer_session_once
                 ON discovery_records(json_extract(payload,'$.session')) WHERE kind='verified_review'""")
+            dup_rev = db.execute("""SELECT 1 FROM discovery_records WHERE kind='claim_revision'
+                GROUP BY json_extract(payload,'$.original') HAVING COUNT(*) > 1 LIMIT 1""").fetchone()
+            if dup_rev is None:
+                db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS discovery_claim_revision_once
+                    ON discovery_records(json_extract(payload,'$.original')) WHERE kind='claim_revision'""")
 
     def records(self, question: str) -> list[dict[str, Any]]:
         with self.ledger.transaction(write=False) as db:
@@ -111,26 +116,38 @@ class Discovery:
 
     def source_snapshot(self, question: str, literature: str, content: bytes, *,
                         source_provenance: str = "OPERATOR_SUPPLIED",
+                        content_kind: str = "OPERATOR_SUPPLIED_EXCERPT",
                         retrieval: dict[str, Any] | None = None) -> str:
         source = self._find(question, literature, "literature")
         if not content.strip():
             raise RIError("retrieved source content is empty")
         if source_provenance not in {"OPERATOR_SUPPLIED", "RETRIEVAL_RECEIPT_RECORDED"}:
             raise RIError("unknown source snapshot provenance")
+        if content_kind not in {"OPERATOR_SUPPLIED_EXCERPT", "VERBATIM_EXCERPT",
+                                "RESEARCHER_PARAPHRASE", "ANALYTIC_DERIVATION", "SYNTHETIC_FIXTURE"}:
+            raise RIError("unknown source snapshot content_kind")
         if source_provenance == "RETRIEVAL_RECEIPT_RECORDED":
             if (not isinstance(retrieval, dict)
                     or not {"retrieved_at", "tool", "status"}.issubset(retrieval)):
                 raise RIError("retrieval receipt requires retrieved_at, tool and status")
+            if content_kind in {"SYNTHETIC_FIXTURE", "ANALYTIC_DERIVATION"}:
+                raise RIError("synthetic fixture or local derivation cannot claim a retrieval receipt")
             authenticity = "UNVERIFIED_RETRIEVAL_METADATA"
         else:
             if retrieval is not None:
                 raise RIError("operator-supplied snapshot cannot carry an unverified retrieval receipt")
-            authenticity = "OPERATOR_SUPPLIED_ONLY"
+            if content_kind == "SYNTHETIC_FIXTURE":
+                authenticity = "SYNTHETIC_FIXTURE_NOT_PUBLISHED_SOURCE"
+            elif content_kind == "ANALYTIC_DERIVATION":
+                authenticity = "LOCAL_DERIVATION_NOT_PUBLISHED_SOURCE"
+            else:
+                authenticity = "OPERATOR_SUPPLIED_ONLY"
         with self.ledger.transaction() as db:
             artifact = self._private_asset(db, content)
             payload: dict[str, Any] = {
                 "literature": literature, "source": source["source"], "artifact": artifact,
                 "stage": "RETRIEVED", "source_provenance": source_provenance,
+                "content_kind": content_kind,
                 "url_authenticity": authenticity,
             }
             if retrieval is not None:
@@ -148,12 +165,21 @@ class Discovery:
             "snapshot": snapshot, "stage": "SOURCE_CHECKED",
             "excerpt_sha256": digest(excerpt.encode()), "locator": required(locator),
             "source_provenance": source.get("source_provenance", "OPERATOR_SUPPLIED"),
+            "content_kind": source.get("content_kind", "OPERATOR_SUPPLIED_EXCERPT"),
+            "url_authenticity": source.get("url_authenticity", "OPERATOR_SUPPLIED_ONLY"),
         }, (snapshot,))
         return self._add(question, "source_comparison", {"source_check": checked, "stage": "COMPARED",
                                                           "comparison": required(comparison)}, (checked,))
 
     def plan(self, question: str, record: ResearchPlan, *, validation: ValidationContract | None = None) -> str:
-        self._hypothesis(question, record.hypothesis)
+        with self.ledger.transaction() as db:
+            return self._plan_in_tx(db, question, record, validation=validation)
+
+    def _plan_in_tx(self, db: sqlite3.Connection, question: str, record: ResearchPlan, *,
+                    validation: ValidationContract | None = None) -> str:
+        if not db.execute("SELECT 1 FROM hypotheses WHERE id=? AND question=?",
+                          (record.hypothesis, question)).fetchone():
+            raise RIError("plan must reference a hypothesis for the same question")
         if record.fidelity not in {"theory", "counterexample", "pilot", "validation", "holdout"}:
             raise RIError("unknown experiment fidelity")
         information, value = number(record.expected_information), number(record.research_value)
@@ -178,7 +204,7 @@ class Discovery:
             if validation.direction is not None:
                 contract["direction"] = validation.direction
             payload["validation"] = contract
-        return self._add(question, "plan", payload)
+        return self._write_record(db, question, "plan", payload, ())
 
     def bind_trial(self, question: str, plan: str, trial: str) -> str:
         entry = self._find(question, plan, "plan")
@@ -507,11 +533,14 @@ class Discovery:
         if min_support_threshold is None or threshold > min_support_threshold:
             raise RIError("proposition threshold exceeds the frozen supporting contract")
         population_manifests.sort(key=lambda item: (item["population_id"], item["seeds"]))
-        all_oppositions = self._unaddressed_oppositions(records, spec.hypothesis, set())
-        unaddressed = self._unaddressed_oppositions(records, spec.hypothesis, set(opposes))
-        # Listing an opposition acknowledges it; it does not mechanically resolve a contradiction (F63).
-        has_opposition = bool(opposes) or bool(all_oppositions)
-        qualification = "CONTESTED" if has_opposition else "PROTOCOL_SUPPORTED"
+        direct_opps, related_opps = self._classify_oppositions(
+            records, spec.hypothesis, metric=expected_metric["name"],
+            baseline=spec.baseline, candidate=spec.candidate,
+        )
+        unaddressed = sorted(set(direct_opps) - set(opposes))
+        # Listing an opposition acknowledges it; it does not mechanically resolve a contradiction (F63/F74).
+        has_direct_opposition = bool(opposes) or bool(direct_opps)
+        qualification = "CONTESTED" if has_direct_opposition else "PROTOCOL_SUPPORTED"
         verified_facts = {
             "hypothesis": spec.hypothesis, "metric": expected_metric["name"], "unit": expected_metric["unit"],
             "direction": spec.direction, "aggregation": spec.aggregation, "quantifier": spec.quantifier,
@@ -532,6 +561,7 @@ class Discovery:
             "opposes": sorted(set(opposes)),
             "acknowledged_oppositions": sorted(set(opposes)),
             "unaddressed_oppositions": unaddressed,
+            "related_hypothesis_oppositions": related_opps,
             "holdout_attestation": holdout_attestation,
             "sealed_holdout_verified": holdout_attestation == "OPERATOR_DECLARED_SEALED_CONSUMED",
             "reproduction": reproduction,
@@ -540,7 +570,7 @@ class Discovery:
         return self._add(question, "proposition", payload, (*supports, *opposes))
 
     def proposition_states(self, question: str) -> dict[str, dict[str, Any]]:
-        """Dynamically evaluate current validity of every proposition against all oppositions."""
+        """Dynamically evaluate current validity of every proposition against matching oppositions (F74)."""
         with self.ledger.transaction(write=False) as db:
             return self._proposition_states_from_records(self._records_in_tx(db, question))
 
@@ -550,17 +580,24 @@ class Discovery:
         for prop in (r for r in records if r["kind"] == "proposition"):
             pid = prop["id"]
             hyp = prop["hypothesis"]
-            all_opps = Discovery._unaddressed_oppositions(records, hyp, set())
+            direct_opps, related_opps = Discovery._classify_oppositions(
+                records, hyp, metric=prop.get("metric"),
+                baseline=prop.get("baseline"), candidate=prop.get("candidate"),
+            )
             ack = set(prop.get("opposes", []))
-            new_opps = sorted(set(all_opps) - ack)
-            if all_opps or ack:
+            new_opps = sorted(set(direct_opps) - ack)
+            if direct_opps or ack:
                 current_status = "CONTESTED"
             else:
                 current_status = str(prop["qualification"])
             states[pid] = {
                 "id": pid,
+                "creation_qualification": prop["qualification"],
                 "initial_qualification": prop["qualification"],
+                "current_evidence_status": current_status,
                 "current_status": current_status,
+                "direct_oppositions": direct_opps,
+                "related_hypothesis_oppositions": related_opps,
                 "acknowledged_oppositions": sorted(ack),
                 "new_oppositions_since_creation": new_opps,
                 "stale_due_to_new_oppositions": bool(new_opps),
@@ -585,19 +622,24 @@ class Discovery:
         hypotheses = {item["hypothesis"] for item in assessments}
         qualified_assessments = (len(hypotheses) == 1
                                  and all(item["qualification"] == "PROTOCOL_VERIFIED" for item in assessments))
-        unaddressed: list[str] = []
-        if len(hypotheses) == 1:
-            unaddressed = self._unaddressed_oppositions(records, next(iter(hypotheses)), set(opposes))
-        prop_qualification = "UNBOUND"
-        dependencies: list[str] = [*supports, *opposes]
+        prop_record: dict[str, Any] | None = None
         if proposition is not None:
             prop_record = self._find(question, proposition, "proposition")
             if (len(hypotheses) != 1 or prop_record["hypothesis"] != next(iter(hypotheses))
                     or set(prop_record["supports"]) != set(supports)
                     or not set(prop_record["opposes"]).issubset(set(opposes))):
                 raise RIError("claim evidence does not match the linked empirical proposition")
+        unaddressed: list[str] = []
+        if len(hypotheses) == 1:
+            hyp = next(iter(hypotheses))
+            metric, base, cand = self._target_scope_for_claim(records, prop_record, assessments)
+            direct_opps, _ = self._classify_oppositions(records, hyp, metric=metric, baseline=base, candidate=cand)
+            unaddressed = sorted(set(direct_opps) - set(opposes))
+        prop_qualification = "UNBOUND"
+        dependencies: list[str] = [*supports, *opposes]
+        if prop_record is not None:
             prop_qualification = "CONTESTED" if (unaddressed or opposes) else str(prop_record["qualification"])
-            dependencies.append(proposition)
+            dependencies.append(str(proposition))
             qualification = ("BOUND_INTERPRETATION"
                              if prop_qualification == "PROTOCOL_SUPPORTED" and not unaddressed
                              else "CONTESTED_INTERPRETATION")
@@ -826,49 +868,74 @@ class Discovery:
 
     def revise_claim(self, question: str, original: str, revised: str, counterexample: str, resolution: str, *,
                      resolved_counterexamples: tuple[str, ...] | None = None) -> str:
-        before = self._find(question, original, "claim")
-        after = self._find(question, revised, "claim")
-        records = self.records(question)
-        states = self._claim_states_from_records(records)
-        if states[original]["status"] == "SUPERSEDED":
-            raise RIError("original claim is already superseded; revise the current head claim instead")
+        """Atomically verify head state, counterexamples, and write single-successor revision (F73)."""
         resolved_ids = tuple(sorted(set(resolved_counterexamples or (counterexample,))))
         if counterexample not in resolved_ids:
             resolved_ids = tuple(sorted({*resolved_ids, counterexample}))
-        cases = [self._find(question, cid, "counterexample") for cid in resolved_ids]
-        if (before["scope"].strip().lower() == after["scope"].strip().lower()
-                or before["author"] != after["author"]):
-            raise RIError("claim revision must meaningfully change scope under the same author")
-        open_on_original = set(states[original]["unresolved_counterexamples"])
-        for case in cases:
-            if (case["claim"] != original and case["id"] not in open_on_original) or (
-                case["assessment"] not in after["opposes"]
-            ):
-                raise RIError("claim revision must change scope and account for its counterexample")
-        if before.get("proposition"):
-            if not after.get("proposition"):
-                raise RIError("revising a proposition-bound claim requires a revised empirical proposition")
-            before_prop = self._find(question, before["proposition"], "proposition")
-            after_prop = self._find(question, after["proposition"], "proposition")
-            narrowed = (set(after_prop.get("excluded_conditions", [])) > set(before_prop.get("excluded_conditions", []))
-                        or set(after_prop["scope_bounds"]) < set(before_prop["scope_bounds"]))
-            if not narrowed:
-                raise RIError("revised proposition must narrow scope bounds or add excluded conditions")
-        order = [record["id"] for record in records if record["kind"] == "claim"]
-        if order.index(revised) <= order.index(original):
-            raise RIError("claim revision must reference a newer claim")
-        remaining = sorted(open_on_original - set(resolved_ids))
-        return self._add(question, "claim_revision", {
-            "original": original, "revised": revised,
-            "counterexample": counterexample,
-            "resolved_counterexamples": list(resolved_ids),
-            "remaining_counterexamples": remaining,
-            "exclusion_verification": "INTERPRETIVE_UNVERIFIED_REQUIRES_REVIEW",
-            "resolution": required(resolution),
-        }, (original, revised, *resolved_ids))
+        cleaned_resolution = required(resolution)
+        with self.ledger.transaction() as db:
+            records = self._records_in_tx(db, question)
+            by_id = {r["id"]: r for r in records}
+            before = by_id.get(original)
+            if before is None or before["kind"] != "claim":
+                raise RIError("unknown claim for this research question")
+            after = by_id.get(revised)
+            if after is None or after["kind"] != "claim":
+                raise RIError("unknown claim for this research question")
+            cases = []
+            for cid in resolved_ids:
+                case = by_id.get(cid)
+                if case is None or case["kind"] != "counterexample":
+                    raise RIError("unknown counterexample for this research question")
+                cases.append(case)
+            states = self._claim_states_from_records(records)
+            if (before["scope"].strip().lower() == after["scope"].strip().lower()
+                    or before["author"] != after["author"]):
+                raise RIError("claim revision must meaningfully change scope under the same author")
+            open_on_original = set(states[original]["unresolved_counterexamples"])
+            for case in cases:
+                if (case["claim"] != original and case["id"] not in open_on_original) or (
+                    case["assessment"] not in after["opposes"]
+                ):
+                    raise RIError("claim revision must change scope and account for its counterexample")
+            if before.get("proposition"):
+                if not after.get("proposition"):
+                    raise RIError("revising a proposition-bound claim requires a revised empirical proposition")
+                before_prop = by_id.get(before["proposition"])
+                after_prop = by_id.get(after["proposition"])
+                if (before_prop is None or before_prop["kind"] != "proposition"
+                        or after_prop is None or after_prop["kind"] != "proposition"):
+                    raise RIError("unknown proposition for this research question")
+                narrowed = (
+                    set(after_prop.get("excluded_conditions", [])) > set(before_prop.get("excluded_conditions", []))
+                    or set(after_prop["scope_bounds"]) < set(before_prop["scope_bounds"])
+                )
+                if not narrowed:
+                    raise RIError("revised proposition must narrow scope bounds or add excluded conditions")
+            order = [record["id"] for record in records if record["kind"] == "claim"]
+            if order.index(revised) <= order.index(original):
+                raise RIError("claim revision must reference a newer claim")
+            remaining = sorted(open_on_original - set(resolved_ids))
+            payload = {
+                "original": original, "revised": revised,
+                "counterexample": counterexample,
+                "resolved_counterexamples": list(resolved_ids),
+                "remaining_counterexamples": remaining,
+                "exclusion_verification": "INTERPRETIVE_UNVERIFIED_REQUIRES_REVIEW",
+                "resolution": cleaned_resolution,
+            }
+            identifier = identity(["discovery-v1", question, "claim_revision", payload])
+            if identifier in by_id:
+                return identifier
+            if states[original]["status"] == "SUPERSEDED":
+                raise RIError("original claim is already superseded; revise the current head claim instead")
+            try:
+                return self._write_record(db, question, "claim_revision", payload, (original, revised, *resolved_ids))
+            except sqlite3.IntegrityError as error:
+                raise RIError("original claim is already superseded; concurrent revision rejected") from error
 
     def claim_states(self, question: str) -> dict[str, dict[str, Any]]:
-        """Derive authoritative ACTIVE / CONTESTED / SUPERSEDED lifecycle state for every claim."""
+        """Derive authoritative 3-axis state (creation, lifecycle, current evidence) for every claim."""
         with self.ledger.transaction(write=False) as db:
             return self._claim_states_from_records(self._records_in_tx(db, question))
 
@@ -877,6 +944,8 @@ class Discovery:
         claims = [r for r in records if r["kind"] == "claim"]
         revisions = [r for r in records if r["kind"] == "claim_revision"]
         counterexamples = [r for r in records if r["kind"] == "counterexample"]
+        by_id = {r["id"]: r for r in records}
+        prop_states = Discovery._proposition_states_from_records(records)
         superseded_by: dict[str, list[str]] = {c["id"]: [] for c in claims}
         inherited_unresolved: dict[str, set[str]] = {c["id"]: set() for c in claims}
         direct_ce: dict[str, set[str]] = {c["id"]: set() for c in claims}
@@ -899,24 +968,54 @@ class Discovery:
             assessments = [r for r in records if r["kind"] == "assessment"
                            and r["id"] in (*claim["supports"], *claim["opposes"])]
             hypotheses = {r["hypothesis"] for r in assessments}
-            unaddressed = (Discovery._unaddressed_oppositions(records, next(iter(hypotheses)), set(claim["opposes"]))
-                           if len(hypotheses) == 1 else [])
+            prop_id = claim.get("proposition")
+            prop_rec = by_id.get(prop_id) if isinstance(prop_id, str) else None
+            direct_opps: list[str] = []
+            related_opps: list[dict[str, Any]] = []
+            if len(hypotheses) == 1:
+                hyp = next(iter(hypotheses))
+                metric, base, cand = Discovery._target_scope_for_claim(records, prop_rec, assessments)
+                direct_opps, related_opps = Discovery._classify_oppositions(
+                    records, hyp, metric=metric, baseline=base, candidate=cand,
+                )
+            unaddressed = sorted(set(direct_opps) - set(claim["opposes"]))
             unresolved = sorted((direct_ce[cid] | inherited_unresolved[cid]) - resolved_by_rev[cid])
             supers = superseded_by[cid]
             if supers:
-                status = "SUPERSEDED"
+                lifecycle = "SUPERSEDED"
             elif unresolved or unaddressed:
-                status = "CONTESTED"
+                lifecycle = "CONTESTED"
             else:
-                status = "ACTIVE"
+                lifecycle = "ACTIVE"
+            if isinstance(prop_id, str) and prop_id in prop_states:
+                evidence_status = prop_states[prop_id]["current_evidence_status"]
+                if unresolved or unaddressed:
+                    evidence_status = "CONTESTED"
+            elif unresolved or unaddressed or direct_opps or claim["opposes"]:
+                evidence_status = "CONTESTED"
+            elif (len(hypotheses) == 1
+                  and all(r["qualification"] == "PROTOCOL_VERIFIED" for r in assessments)):
+                evidence_status = "PROTOCOL_SUPPORTED"
+            else:
+                evidence_status = "PROVISIONAL"
+            scientifically_uncontested = (
+                lifecycle == "ACTIVE"
+                and evidence_status == "PROTOCOL_SUPPORTED"
+                and not unresolved and not unaddressed and not claim["opposes"]
+            )
             states[cid] = {
-                "id": cid, "status": status,
+                "id": cid, "status": lifecycle, "lifecycle": lifecycle,
+                "creation_qualification": claim["qualification"],
+                "current_evidence_status": evidence_status,
+                "scientifically_uncontested": scientifically_uncontested,
                 "superseded_by": supers[-1] if supers else None,
                 "superseded_by_all": supers,
+                "has_historical_fork": len(supers) > 1,
                 "unresolved_counterexamples": unresolved,
                 "unaddressed_oppositions": unaddressed,
+                "related_hypothesis_oppositions": related_opps,
                 "qualification": claim["qualification"],
-                "proposition": claim.get("proposition"),
+                "proposition": prop_id,
                 "proposition_qualification": claim.get("proposition_qualification"),
                 "narrative_qualification": claim.get("narrative_qualification", "UNREVIEWED_PROSE"),
             }
@@ -999,11 +1098,18 @@ class Discovery:
             sup_by = full_st["superseded_by"] if full_st["superseded_by"] in visible_ids else None
             redacted_superseded = full_st["status"] == "SUPERSEDED" and sup_by is None
             proj_st = {
-                "id": cid, "status": full_st["status"],
+                "id": cid, "status": full_st["status"], "lifecycle": full_st["lifecycle"],
+                "creation_qualification": full_st["creation_qualification"],
+                "current_evidence_status": full_st["current_evidence_status"],
+                "scientifically_uncontested": full_st["scientifically_uncontested"],
                 "superseded_by": sup_by,
                 "redacted_superseding_claim": redacted_superseded,
+                "has_historical_fork": full_st["has_historical_fork"],
                 "unresolved_counterexamples": pub_unresolved,
                 "unaddressed_oppositions": pub_unaddr,
+                "related_hypothesis_oppositions": [
+                    item for item in full_st["related_hypothesis_oppositions"] if item["id"] in visible_ids
+                ],
                 "has_redacted_contestation": has_redacted,
                 "qualification": claim["qualification"],
                 "proposition": claim.get("proposition") if claim.get("proposition") in visible_ids else None,
@@ -1021,13 +1127,17 @@ class Discovery:
         for prop in (r for r in visible if r["kind"] == "proposition"):
             pst = full_prop_states[prop["id"]]
             pub_new = [x for x in pst["new_oppositions_since_creation"] if x in visible_ids]
+            pub_related = [item for item in pst["related_hypothesis_oppositions"] if item["id"] in visible_ids]
             propositions.append({
                 **prop,
                 "current_state": {
+                    "creation_qualification": pst["creation_qualification"],
+                    "current_evidence_status": pst["current_evidence_status"],
                     "current_status": pst["current_status"],
                     "initial_qualification": pst["initial_qualification"],
                     "stale_due_to_new_oppositions": pst["stale_due_to_new_oppositions"],
                     "new_oppositions_since_creation": pub_new,
+                    "related_hypothesis_oppositions": pub_related,
                     "has_redacted_opposition": len(pub_new) < len(pst["new_oppositions_since_creation"]),
                     "holdout_attestation": pst["holdout_attestation"],
                     "scope_tags_verified": pst["scope_tags_verified"],
@@ -1082,14 +1192,51 @@ class Discovery:
             }
 
     @staticmethod
+    def _target_scope_for_claim(records: list[dict[str, Any]], prop_record: dict[str, Any] | None,
+                                assessments: list[dict[str, Any]]) -> tuple[str | None, str | None, str | None]:
+        del records, assessments
+        if prop_record is not None:
+            return (prop_record.get("metric"), prop_record.get("baseline"), prop_record.get("candidate"))
+        # Unbound prose claims lack a frozen (metric, baseline, candidate) scope; stay conservative (F74).
+        return (None, None, None)
+
+    @staticmethod
+    def _classify_oppositions(records: list[dict[str, Any]], hypothesis: str, *,
+                              metric: str | None = None, baseline: str | None = None,
+                              candidate: str | None = None) -> tuple[list[str], list[dict[str, Any]]]:
+        """Separate direct oppositions matching (hypothesis, metric, baseline, candidate) from related ones (F74)."""
+        by_id = {r["id"]: r for r in records}
+        direct: list[str] = []
+        related: list[dict[str, Any]] = []
+        for rec in records:
+            if (rec["kind"] != "assessment" or rec["hypothesis"] != hypothesis
+                    or rec["verdict"] != "OPPOSES" or rec["qualification"] != "PROTOCOL_VERIFIED"):
+                continue
+            bid = rec.get("binding")
+            binding = by_id.get(bid) if isinstance(bid, str) else None
+            if binding is not None and (metric is not None or (baseline is not None and candidate is not None)):
+                opp_mc = binding.get("metric_contract") or {}
+                opp_in = binding.get("inputs") or {}
+                opp_metric = opp_mc.get("name")
+                opp_base = opp_in.get("baseline")
+                opp_cand = opp_in.get("candidate")
+                if metric is not None and isinstance(opp_metric, str) and opp_metric != metric:
+                    related.append({"id": rec["id"], "reason": "DIFFERENT_METRIC", "metric": opp_metric})
+                    continue
+                if (baseline is not None and candidate is not None
+                        and isinstance(opp_base, str) and isinstance(opp_cand, str)
+                        and (opp_base != baseline or opp_cand != candidate)):
+                    related.append({"id": rec["id"], "reason": "DIFFERENT_CANDIDATE_OR_BASELINE",
+                                    "metric": opp_metric})
+                    continue
+            direct.append(rec["id"])
+        return sorted(direct), sorted(related, key=lambda item: str(item["id"]))
+
+    @staticmethod
     def _unaddressed_oppositions(records: list[dict[str, Any]], hypothesis: str,
                                  acknowledged: set[str]) -> list[str]:
-        return sorted(
-            r["id"] for r in records
-            if r["kind"] == "assessment" and r["hypothesis"] == hypothesis
-            and r["verdict"] == "OPPOSES" and r["qualification"] == "PROTOCOL_VERIFIED"
-            and r["id"] not in acknowledged
-        )
+        direct, _ = Discovery._classify_oppositions(records, hypothesis)
+        return sorted(item for item in direct if item not in acknowledged)
 
     def _hypothesis(self, question: str, hypothesis: str) -> None:
         with self.ledger.transaction(write=False) as db:
@@ -1124,7 +1271,7 @@ class Discovery:
         else:
             identifier = self.ledger._put(db, raw)
             Campaigns._classify(db, identifier, list(Sensitivity).index(Sensitivity.PUBLIC))
-        db.execute("INSERT INTO discovery_records VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
+        db.execute("INSERT INTO discovery_records VALUES (?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
                    (identifier, question, kind, canonical(payload)))
         Campaigns._link_assets(db, identifier, *sources)
         return identifier

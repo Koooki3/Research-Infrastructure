@@ -5,7 +5,7 @@ from pathlib import Path
 from urllib.request import urlopen
 
 HERE = Path(__file__).resolve().parent
-REVISION = "2d79d28f10515a45264572865da004fc76abd228"
+REVISION = "5552f0bf112d2c542ddc496628716363c0182a00"
 PREFIX = f"https://raw.githubusercontent.com/Koooki3/Engineering-Infrastructure/{REVISION}/"
 SCRIPTS = "engineering-workflow-kit/engineering-workflow/scripts/"
 

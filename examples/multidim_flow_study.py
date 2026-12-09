@@ -35,7 +35,7 @@ from ri.contracts import MetricContract, Protocol, canonical, digest  # noqa: E4
 from ri.discovery import (Discovery, EmpiricalProposition, LiteratureEvidence,  # noqa: E402
                           ResearchPlan, ValidationContract)
 from ri.ledger import Ledger  # noqa: E402
-from ri.report import export_research_package, verify_research_package  # noqa: E402
+from ri.report import export_research_package, replay_research_package, verify_research_package  # noqa: E402
 
 MULTIDIM_EVALUATOR = b"""import math, random
 
@@ -196,9 +196,14 @@ def run_study(work: Path) -> dict[str, Any]:
         "Gaussian conditional paths induce linear drift u_t(x) = 0.5 V_t' V_t^{-1} x for any SPD covariance Sigma.",
         "Provides exact multidimensional linear ODE ground truth without neural approximation noise.",
     ))
-    snap = discovery.source_snapshot(question, lit,
-                                     b"Gaussian probability paths generalize directly to d-dimensional covariances.")
-    discovery.compare_source(question, snap, "d-dimensional covariances", "Sec. 3", "Exact SPD linear ODE baseline")
+    snap = discovery.source_snapshot(
+        question, lit,
+        b"Local mathematical derivation note (not a verbatim quote): Gaussian probability paths "
+        b"X_t=(1-t)X_0+tX_1 induce linear drift u_t(x)=0.5 V_t' V_t^{-1} x for SPD Sigma.",
+        content_kind="ANALYTIC_DERIVATION",
+    )
+    discovery.compare_source(question, snap, "linear drift u_t(x)=0.5 V_t' V_t^{-1} x",
+                             "local-derivation-note", "Exact SPD linear ODE baseline (local derivation, not paper quote)")
 
     deadline = int(time.time()) + 3600
     baseline_cfg = canonical({"solver": "midpoint", "mesh": "uniform"}).encode()
@@ -332,25 +337,23 @@ def run_study(work: Path) -> dict[str, Any]:
                       "H2 Uniform RK4 (equal NFE=16) on bimodal 4D validation (whitened)",
                       "validation", {"solver": "rk4", "mesh": "uniform"}, METRIC_WHITENED)
 
-    # Evidence-gated decision: only open one-shot sealed holdout if a validation candidate SUPPORTS!
+    # Evidence-gated decision: public CI fixture uses OPEN_REPLAY honestly (F77: never label public seeds unseen sealed)
     supported_val = [r for r in (r3_cos, r3_rk4) if r["verdict"] == "SUPPORTS"]
     r4_conf = None
     prop_h2 = None
     claim_h2 = None
+    confirmatory_status = "NOT_CREATED_VALIDATION_REJECTED_ALL_CANDIDATES"
     if supported_val:
         winner = max(supported_val, key=lambda item: item["signed_effect"]["mean"])
-        holdout_eval = MULTIDIM_EVALUATOR + b"# sealed confirmatory evaluator copy\n"
         c_fin_w, sp_fin_w = make_stage("confirmatory-bimodal-whitened", h2, "bimodal_anisotropic", "whitened",
                                        METRIC_WHITENED, (601, 602, 603, 604),
-                                       DataPurpose.FINAL_HOLDOUT, Sensitivity.PRIVATE, True,
-                                       evaluator_bytes=holdout_eval)
-        r4_conf = run_step("Operator sealed confirmatory holdout", c_fin_w, h2,
-                           f"Sealed confirmatory holdout ({winner['candidate']['solver']}/{winner['candidate']['mesh']})",
+                                       DataPurpose.FINAL_HOLDOUT, Sensitivity.PRIVATE, False)
+        r4_conf = run_step("Operator OPEN_REPLAY confirmatory fixture", c_fin_w, h2,
+                           f"OPEN_REPLAY confirmatory ({winner['candidate']['solver']}/{winner['candidate']['mesh']})",
                            "holdout", winner["candidate"], METRIC_WHITENED,
-                           evaluator_bytes=holdout_eval, publish_fb=False, authorize_final=True)
+                           publish_fb=False, authorize_final=False)
+        confirmatory_status = f"OPEN_REPLAY_EXECUTED_{r4_conf['verdict']}"
         if r4_conf["verdict"] == "SUPPORTS":
-            # Note: validation and holdout used distinct evaluator bytes for sensitivity isolation;
-            # proposition binds confirmatory holdout with OPERATOR_DECLARED_SEALED_CONSUMED!
             prop_h2 = discovery.proposition(question, EmpiricalProposition(
                 h2, METRIC_WHITENED.name, METRIC_WHITENED.unit, METRIC_WHITENED.direction, METRIC_WHITENED.aggregation,
                 "all_tested_paired_seeds", digest(baseline_cfg),
@@ -361,9 +364,8 @@ def run_study(work: Path) -> dict[str, Any]:
                 question, "v06-researcher",
                 f"Under scale-invariant whitened covariance error at fixed NFE=16 on 4D bimodal anisotropic "
                 f"correlated Gaussian flows, {winner['candidate']['solver']}/{winner['candidate']['mesh']} "
-                f"outperformed uniform midpoint on all unseen one-shot sealed confirmatory seed groups, "
-                f"whereas single-scale observable-RMS angle meshing failed.",
-                "Exact 4D correlated bimodal Gaussian linear ODE (NFE=16, whitened covariance error); "
+                f"outperformed uniform midpoint on the OPEN_REPLAY confirmatory fixture.",
+                "Exact 4D correlated bimodal Gaussian linear ODE (NFE=16, whitened covariance error, OPEN_REPLAY); "
                 "no claim for learned neural velocity fields or VLA policies.",
                 [r4_conf["assessment"]], [], proposition=prop_h2,
                 assumptions=("Exact SPD covariance Sigma", "Linear velocity 0.5 V_t' V_t^-1 x", "Fixed NFE=16"),
@@ -371,11 +373,11 @@ def run_study(work: Path) -> dict[str, Any]:
                 author_session="v06-author",
             )
 
-    # 4. Atomic REPLAYABLE_PACKAGE export (operator & public) + offline verification without DB
+    # 4. Atomic CHECKSUM_VERIFIED_PACKAGE export + DB-free SCORE_REPLAY_VERIFIED check (F75)
     op_pkg = work / "package-operator"
     pub_pkg = work / "package-public"
     exp_op = export_research_package(
-        ledger, question, op_pkg, audience="operator", package_mode="REPLAYABLE_PACKAGE",
+        ledger, question, op_pkg, audience="operator", package_mode="CHECKSUM_VERIFIED_PACKAGE",
         replay_command="python examples/multidim_flow_study.py --work work/v06-multidim",
         formulas=("V_t = (1-t)^2 I_d + t^2 Sigma", "u_t(x) = 0.5 V_t' V_t^{-1} x",
                   "E_whitened = ||Sigma^{-1} Sigma_hat - I_d||_F / sqrt(d)"),
@@ -383,18 +385,30 @@ def run_study(work: Path) -> dict[str, Any]:
     )
     exp_pub = export_research_package(
         ledger, question, pub_pkg, audience="public", public_only=True,
-        package_mode="REPLAYABLE_PACKAGE", approve_public_metadata=True,
+        package_mode="CHECKSUM_VERIFIED_PACKAGE", approve_public_metadata=True,
         replay_command="python examples/multidim_flow_study.py --work work/v06-multidim",
         formulas=("V_t = (1-t)^2 I_d + t^2 Sigma", "u_t(x) = 0.5 V_t' V_t^{-1} x"),
         repo_root=ROOT,
     )
-    ver_op = verify_research_package(op_pkg)
-    ver_pub = verify_research_package(pub_pkg)
+    ver_op = verify_research_package(op_pkg, expected_manifest_sha256=exp_op["manifest_sha256"])
+    ver_pub = verify_research_package(pub_pkg, expected_manifest_sha256=exp_pub["manifest_sha256"])
+    replay_op = replay_research_package(op_pkg, expected_manifest_sha256=exp_op["manifest_sha256"])
+    replay_pub = replay_research_package(pub_pkg, expected_manifest_sha256=exp_pub["manifest_sha256"])
     prop_states = discovery.proposition_states(question)
     claim_states = discovery.claim_states(question)
+    # Explicit CI verification assertions (F79): verify structure, stopping, metric conflict & score replay
+    assert r1_uni["verdict"] == "SUPPORTS", "expected unimodal whitened support"
+    assert r2_bim_w["verdict"] == "OPPOSES", "expected bimodal whitened falsification"
+    assert r2_bim_f["verdict"] == "SUPPORTS", "expected bimodal frobenius metric conflict"
+    assert claim_states[claim_h1]["status"] == "SUPERSEDED", "expected original H1 claim superseded"
+    assert prop_states[prop_h1]["current_evidence_status"] == "CONTESTED", "expected H1 proposition contested"
+    assert r4_conf is None and confirmatory_status == "NOT_CREATED_VALIDATION_REJECTED_ALL_CANDIDATES"
+    assert replay_op["capability"] == "SCORE_REPLAY_VERIFIED" and replay_op["observations_replayed"] == 5
+    assert replay_pub["capability"] == "SCORE_REPLAY_VERIFIED" and replay_pub["observations_replayed"] == 5
     return {
         "study": "v0.6_multidim_correlated_gaussian_flow",
         "harness_type": "DETERMINISTIC_ADOPTION_HARNESS_NO_LIVE_LLM",
+        "confirmatory_branch_status": confirmatory_status,
         "h1_unimodal_whitened": r1_uni,
         "h1_bimodal_whitened_falsifier": r2_bim_w,
         "h1_bimodal_frobenius_metric_contrast": r2_bim_f,
@@ -409,6 +423,8 @@ def run_study(work: Path) -> dict[str, Any]:
         "h2_claim": claim_h2,
         "operator_package_verified": ver_op,
         "public_package_verified": ver_pub,
+        "operator_package_replay": replay_op,
+        "public_package_replay": replay_pub,
         "operator_package_export": exp_op,
         "public_package_export": exp_pub,
     }

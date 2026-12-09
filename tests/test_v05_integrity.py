@@ -289,6 +289,7 @@ class V05IntegrityTests(unittest.TestCase):
         ev = self.campaigns.evidence(trial, res["run"], self.key)
         self.assertEqual(ev["timing"]["timing_model"], "SOFT_WALL_TIME_SAMPLE_BOUNDED")
         self.assertIn("measured_samples_ms", ev["timing"])
+        self.campaigns.set_question_visibility(self.question, self.key, Sensitivity.PUBLIC)
         # Before operator publishes public feedback, least-privilege agent cannot read it
         with self.assertRaisesRegex(RIError, "no public feedback"):
             agent_api.public_feedback(self.ledger, res["run"])
@@ -296,7 +297,6 @@ class V05IntegrityTests(unittest.TestCase):
         fb = agent_api.public_feedback(self.ledger, res["run"])
         self.assertEqual(fb["metric_contract"]["name"], "score")
         # Agent can inspect overview and propose non-holdout plan, never holdout
-        self.campaigns.set_question_visibility(self.question, self.key, Sensitivity.PUBLIC)
         over = agent_api.research_overview(self.ledger, self.question, remaining_ms=4000)
         self.assertEqual(over["authority_boundary"], "TRUSTED_LOCAL_API_ONLY")
         with self.assertRaisesRegex(RIError, "holdout"):

@@ -32,7 +32,7 @@ SCHEMA = (
 )
 TABLES = ("settings", "artifacts", "questions", "hypotheses", "trials", "attempts", "results")
 PROFILES = ("theory", "algorithm", "simulation", "physical")
-LEDGER_VERSIONS = (1, 2, 3, 4)
+LEDGER_VERSIONS = (1, 2, 3, 4, 5)
 
 
 class Ledger:

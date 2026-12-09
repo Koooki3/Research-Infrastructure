@@ -84,20 +84,23 @@ def parser() -> argparse.ArgumentParser:
     split.add_argument("--unsealed", action="store_true")
     split.add_argument("--exposure-mode", choices=EXPOSURE_MODES)
     qvis = campaign_commands.add_parser("set-question-visibility",
-                                        help="explicitly classify a question as PUBLIC or PRIVATE")
+                                        help="explicitly classify or revoke a question's PUBLIC/PRIVATE visibility")
     qvis.add_argument("question")
     qvis.add_argument("--visibility", choices=("PUBLIC", "PRIVATE"), required=True)
     qvis.add_argument("--key", type=Path, required=True)
+    qvis.add_argument("--reason", default="operator visibility decision")
     inbox = campaign_commands.add_parser("inbox", help="list pending and decided Agent proposals")
     inbox.add_argument("--target")
     accept = campaign_commands.add_parser("accept-proposal", help="approve an Agent inbox proposal")
     accept.add_argument("proposal")
     accept.add_argument("--key", type=Path, required=True)
     accept.add_argument("--reason", default="operator approved")
+    accept.add_argument("--public-note")
     reject = campaign_commands.add_parser("reject-proposal", help="reject an Agent inbox proposal with feedback")
     reject.add_argument("proposal")
     reject.add_argument("--key", type=Path, required=True)
     reject.add_argument("--reason", required=True)
+    reject.add_argument("--public-note")
     propose = campaign_commands.add_parser("propose", help="register an edit to the incumbent JSON configuration")
     propose.add_argument("campaign")
     propose.add_argument("--expected", required=True, help="incumbent digest returned by status")
@@ -203,12 +206,16 @@ def parser() -> argparse.ArgumentParser:
     export.add_argument("--out", type=Path, required=True)
     export.add_argument("--audience", choices=("operator", "public"), default="operator")
     export.add_argument("--public-only", action="store_true")
-    export.add_argument("--package-mode", choices=("SUMMARY_ONLY", "REPLAYABLE_PACKAGE"),
-                        default="REPLAYABLE_PACKAGE")
+    export.add_argument("--package-mode", choices=("SUMMARY_ONLY", "CHECKSUM_VERIFIED_PACKAGE", "REPLAYABLE_PACKAGE"),
+                        default="CHECKSUM_VERIFIED_PACKAGE")
     export.add_argument("--approve-public-metadata", action="store_true")
     export.add_argument("--replay-command")
     vpkg = research.add_parser("verify-package", help="independently verify an exported research package")
     vpkg.add_argument("package", type=Path)
+    vpkg.add_argument("--expected-manifest-sha256")
+    rpkg = research.add_parser("replay-package", help="verify and replay raw receipt scores without the ledger DB")
+    rpkg.add_argument("package", type=Path)
+    rpkg.add_argument("--expected-manifest-sha256")
     bind_plan = research.add_parser("bind-trial", help="freeze the exact trial before acquiring its lease")
     bind_plan.add_argument("question")
     bind_plan.add_argument("plan")
@@ -341,7 +348,11 @@ def dispatch_discovery(ledger: Ledger, args: argparse.Namespace) -> object:
     if args.operation == "verify-package":
         from .report import verify_research_package
 
-        return verify_research_package(args.package)
+        return verify_research_package(args.package, expected_manifest_sha256=args.expected_manifest_sha256)
+    if args.operation == "replay-package":
+        from .report import replay_research_package
+
+        return replay_research_package(args.package, expected_manifest_sha256=args.expected_manifest_sha256)
     research = Discovery(ledger)
     question = str(args.question)
     match args.operation:
@@ -428,13 +439,15 @@ def dispatch_campaign(campaigns: Campaigns, args: argparse.Namespace) -> object:
                 exposure_mode=args.exposure_mode)}
         case "set-question-visibility":
             return campaigns.set_question_visibility(args.question, read_artifact(args.key),
-                                                     Sensitivity(args.visibility))
+                                                     Sensitivity(args.visibility), reason=args.reason)
         case "inbox":
             return campaigns.list_agent_inbox(args.target)
         case "accept-proposal":
-            return campaigns.accept_agent_proposal(args.proposal, read_artifact(args.key), reason=args.reason)
+            return campaigns.accept_agent_proposal(args.proposal, read_artifact(args.key),
+                                                   reason=args.reason, public_note=args.public_note)
         case "reject-proposal":
-            return campaigns.reject_agent_proposal(args.proposal, read_artifact(args.key), args.reason)
+            return campaigns.reject_agent_proposal(args.proposal, read_artifact(args.key),
+                                                   args.reason, public_note=args.public_note)
         case "authorize":
             return {"id": campaigns.authorize(read_artifact(args.key), budget_ms=args.budget_ms,
                                               deadline=args.deadline, purpose=args.purpose)}
