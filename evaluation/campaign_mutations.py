@@ -142,6 +142,20 @@ MUTATIONS = {
                                       'for field in ("evidence", "supports", "opposes",',
                                       "test_v053_closure.py",
                                       "test_f84_public_projection_excludes_claim_embedding_private_unaddressed_opposition"),
+    "f86-prose-never-uncontested": ("ri/discovery.py",
+                                    '# Free-text claim prose is never mechanically reviewed as scientifically uncontested (F86).\n'
+                                    '                "scientifically_uncontested": False,',
+                                    '# Free-text claim prose is never mechanically reviewed as scientifically uncontested (F86).\n'
+                                    '                "scientifically_uncontested": proposition_evidence_uncontested,',
+                                    "test_v054_f86_f87.py",
+                                    "test_f86_bound_proposition_does_not_certify_free_prose"),
+    "f87-replay-bundle-completeness": ("ri/report.py",
+                                       'if set(bundle_claims) != set(derived_claims):\n'
+                                       '        raise RIError("manifest bundle claim set disagrees with records.json")',
+                                       'if False:\n'
+                                       '        raise RIError("manifest bundle claim set disagrees with records.json")',
+                                       "test_v054_f86_f87.py",
+                                       "test_f87_replay_bidirectional_completeness_redaction_and_coverage"),
 }
 
 

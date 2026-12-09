@@ -198,8 +198,9 @@ def export_research_package(
             lines.append(
                 f"- **[lifecycle=ACTIVE | evidence={lc.get('current_evidence_status', 'UNKNOWN')} | "
                 f"created={claim['qualification']}]** `{claim['id'][:12]}`: {claim['statement']} "
-                f"(Scope: {claim['scope']}; Scientifically uncontested: `{lc.get('scientifically_uncontested', False)}`; "
-                f"Narrative: `{claim['narrative_qualification']}`)"
+                f"(Scope: {claim['scope']}; Proposition evidence uncontested: "
+                f"`{lc.get('proposition_evidence_uncontested', False)}`; "
+                f"Narrative: `{claim['narrative_qualification']}` [prose unreviewed])"
             )
     else:
         lines.append("_No active claims._")
@@ -537,29 +538,83 @@ def replay_research_package(package_dir: Path, *, expected_manifest_sha256: str 
             "records_verified": len(records),
             "observations_replayed": 0,
             "assessments_reverified": 0,
+            "verification_coverage": {
+                "score_replay": "not_checked",
+                "bound_assessments": "not_checked",
+                "proposition_qualifications": "not_checked",
+                "state_projection": "not_checked",
+                "redacted_or_omitted": "partial" if int(manifest.get("redacted_private_records") or 0) > 0 else "verified",
+                "evaluator_execution": "not_checked",
+                "hmac_root": "not_checked",
+            },
         }
 
-    # Cross-check derived proposition and claim states against manifest bundle when unredacted (F83)
-    if int(manifest.get("redacted_private_records") or 0) == 0:
-        derived_props = Discovery._proposition_states_from_records(records)
-        derived_claims = Discovery._claim_states_from_records(records)
-        bundle = manifest["bundle"]
-        for prop in bundle.get("propositions", []):
-            pid = prop["id"]
-            if pid not in derived_props:
-                raise RIError(f"manifest bundle proposition missing from records.json: {pid}")
-            if prop.get("current_state", {}).get("current_evidence_status") != derived_props[pid]["current_evidence_status"]:
-                raise RIError(f"manifest bundle proposition state disagrees with records.json: {pid}")
-        for bucket in ("active_claims", "contested_claims", "superseded_claims"):
-            for claim in bundle.get(bucket, []):
-                cid = claim["id"]
-                if cid not in derived_claims:
-                    raise RIError(f"manifest bundle claim missing from records.json: {cid}")
-                lc = claim.get("lifecycle", {})
-                if (lc.get("status") != derived_claims[cid]["status"]
-                        or lc.get("current_evidence_status") != derived_claims[cid]["current_evidence_status"]):
-                    raise RIError(f"manifest bundle claim state disagrees with records.json: {cid}")
+    # Cross-check derived proposition and claim states against manifest bundle (F83/F87):
+    # - Always verify bidirectional ID completeness against visible records.json and valid status enums.
+    # - When unredacted, require exact match on derived states & opposition sets.
+    # - When redacted, verify visible-subset monotonic consistency (authoritative ledger may only be more contested/superseded).
+    redacted_count = int(manifest.get("redacted_private_records") or 0)
+    derived_props = Discovery._proposition_states_from_records(records)
+    derived_claims = Discovery._claim_states_from_records(records)
+    bundle = manifest["bundle"]
+    valid_prop_statuses = {"PROTOCOL_SUPPORTED", "CONTESTED"}
+    valid_claim_lifecycles = {"ACTIVE", "CONTESTED", "SUPERSEDED"}
+    valid_claim_ev = {"PROTOCOL_SUPPORTED", "CONTESTED", "UNBOUND_PROSE_OBSERVED", "PROVISIONAL"}
 
+    bundle_props = {prop["id"]: prop for prop in bundle.get("propositions", [])}
+    if set(bundle_props) != set(derived_props):
+        raise RIError("manifest bundle proposition set disagrees with records.json")
+    for pid, prop in bundle_props.items():
+        cur_st = prop.get("current_state", {})
+        b_ev = cur_st.get("current_evidence_status")
+        if b_ev not in valid_prop_statuses:
+            raise RIError(f"manifest bundle proposition has invalid evidence status: {pid}")
+        d_st = derived_props[pid]
+        if redacted_count == 0:
+            if (b_ev != d_st["current_evidence_status"]
+                    or sorted(cur_st.get("new_oppositions_since_creation", [])) != sorted(d_st["new_oppositions_since_creation"])
+                    or bool(cur_st.get("stale_due_to_new_oppositions", False)) != bool(d_st["stale_due_to_new_oppositions"])):
+                raise RIError(f"manifest bundle proposition state disagrees with records.json: {pid}")
+        elif d_st["current_evidence_status"] == "CONTESTED" and b_ev != "CONTESTED":
+            raise RIError(f"manifest bundle proposition understates visible contestation: {pid}")
+
+    bundle_claims: dict[str, tuple[str, dict[str, Any]]] = {}
+    for bucket in ("active_claims", "contested_claims", "superseded_claims"):
+        for claim in bundle.get(bucket, []):
+            cid = claim["id"]
+            if cid in bundle_claims:
+                raise RIError(f"duplicate claim in manifest bundle: {cid}")
+            bundle_claims[cid] = (bucket, claim)
+    if set(bundle_claims) != set(derived_claims):
+        raise RIError("manifest bundle claim set disagrees with records.json")
+    expected_bucket = {"ACTIVE": "active_claims", "CONTESTED": "contested_claims", "SUPERSEDED": "superseded_claims"}
+    for cid, (bucket, claim) in bundle_claims.items():
+        lc = claim.get("lifecycle", {})
+        b_status = lc.get("status")
+        b_ev = lc.get("current_evidence_status")
+        if b_status not in valid_claim_lifecycles or b_ev not in valid_claim_ev:
+            raise RIError(f"manifest bundle claim has invalid lifecycle or evidence status: {cid}")
+        if expected_bucket[str(b_status)] != bucket:
+            raise RIError(f"manifest bundle claim bucket disagrees with lifecycle status: {cid}")
+        d_st = derived_claims[cid]
+        if redacted_count == 0:
+            if (b_status != d_st["status"]
+                    or b_ev != d_st["current_evidence_status"]
+                    or sorted(lc.get("unresolved_counterexamples", [])) != sorted(d_st["unresolved_counterexamples"])
+                    or sorted(lc.get("unaddressed_oppositions", [])) != sorted(d_st["unaddressed_oppositions"])):
+                raise RIError(f"manifest bundle claim state disagrees with records.json: {cid}")
+            if ("proposition_evidence_uncontested" in lc
+                    and bool(lc["proposition_evidence_uncontested"]) != d_st["proposition_evidence_uncontested"]):
+                raise RIError(f"manifest bundle claim proposition_evidence_uncontested disagrees with records.json: {cid}")
+        else:
+            if d_st["status"] == "SUPERSEDED" and b_status != "SUPERSEDED":
+                raise RIError(f"manifest bundle claim understates visible supersession: {cid}")
+            if d_st["status"] == "CONTESTED" and b_status == "ACTIVE":
+                raise RIError(f"manifest bundle claim understates visible contestation: {cid}")
+            if d_st["current_evidence_status"] == "CONTESTED" and b_ev == "PROTOCOL_SUPPORTED":
+                raise RIError(f"manifest bundle claim understates visible evidence contestation: {cid}")
+
+    is_redacted = redacted_count > 0
     return {
         **verified,
         "replay_available": True,
@@ -569,5 +624,14 @@ def replay_research_package(package_dir: Path, *, expected_manifest_sha256: str 
         "records_verified": len(records),
         "observations_replayed": replayed_obs,
         "assessments_reverified": reverified_assessments,
+        "verification_coverage": {
+            "score_replay": "verified",
+            "bound_assessments": "verified" if reverified_assessments > 0 else "not_checked",
+            "proposition_qualifications": "partial" if is_redacted else "verified",
+            "state_projection": "partial" if is_redacted else "verified",
+            "redacted_or_omitted": "partial" if is_redacted else "verified",
+            "evaluator_execution": "not_checked",
+            "hmac_root": "not_checked",
+        },
     }
 

@@ -1007,7 +1007,7 @@ class Discovery:
                 evidence_status = "UNBOUND_PROSE_OBSERVED"
             else:
                 evidence_status = "PROVISIONAL"
-            scientifically_uncontested = (
+            proposition_evidence_uncontested = (
                 has_bound_prop
                 and lifecycle == "ACTIVE"
                 and evidence_status == "PROTOCOL_SUPPORTED"
@@ -1017,7 +1017,11 @@ class Discovery:
                 "id": cid, "status": lifecycle, "lifecycle": lifecycle,
                 "creation_qualification": claim["qualification"],
                 "current_evidence_status": evidence_status,
-                "scientifically_uncontested": scientifically_uncontested,
+                "proposition_evidence_uncontested": proposition_evidence_uncontested,
+                "narrative_reviewed": False,
+                "qualification_scope": "PROPOSITION_EVIDENCE_ONLY_PROSE_UNREVIEWED",
+                # Free-text claim prose is never mechanically reviewed as scientifically uncontested (F86).
+                "scientifically_uncontested": False,
                 "superseded_by": supers[-1] if supers else None,
                 "superseded_by_all": supers,
                 "has_historical_fork": len(supers) > 1,
@@ -1117,7 +1121,10 @@ class Discovery:
                 "id": cid, "status": full_st["status"], "lifecycle": full_st["lifecycle"],
                 "creation_qualification": full_st["creation_qualification"],
                 "current_evidence_status": full_st["current_evidence_status"],
-                "scientifically_uncontested": full_st["scientifically_uncontested"],
+                "proposition_evidence_uncontested": full_st["proposition_evidence_uncontested"],
+                "narrative_reviewed": False,
+                "qualification_scope": full_st["qualification_scope"],
+                "scientifically_uncontested": False,
                 "superseded_by": sup_by,
                 "redacted_superseding_claim": redacted_superseded,
                 "has_historical_fork": full_st["has_historical_fork"],
