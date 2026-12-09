@@ -94,6 +94,20 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual([item["disposition"] for item in self.campaigns.status(self.campaign)["history"]],
                          ["EXPIRED", "PROMOTED"])
 
+    def test_research_workflow_uses_committed_receipt_without_local_journal(self):
+        with self.ledger.transaction(write=False) as db:
+            question = db.execute("SELECT question FROM hypotheses WHERE id=?", (self.hypothesis,)).fetchone()[0]
+        study = Discovery(self.ledger)
+        trial = self.propose(4)
+        plan = study.plan(question, ResearchPlan(self.hypothesis, "Check ledger recovery", "Score", "pilot", .9, .9,
+                                                 2000), validation=ValidationContract("score", 2, -2))
+        study.bind_trial(question, plan, trial)
+        lease = self.acquire(trial)
+        self.campaigns.settle(lease, self.receipt(lease), self.key)
+        self.assertFalse((self.folder / "receipts").exists())
+        result = study.advance(question, plan, "operator", self.key, digest(self.evaluator))
+        self.assertEqual((result["run"], result["scientific_verdict"]), (lease.run, "SUPPORTS"))
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

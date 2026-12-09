@@ -184,8 +184,10 @@ class Discovery:
                 elif identifier in retired:
                     current["state"] = "RETIRED"
                 elif binding is not None:
-                    run = db.execute("""SELECT r.id, r.expires, s.disposition FROM campaign_runs r
-                        LEFT JOIN campaign_settlements s ON s.run=r.id WHERE r.trial=? AND r.mode='search'
+                    run = db.execute("""SELECT r.id, r.expires, s.disposition,
+                        COALESCE(s.receipt, l.receipt) AS receipt FROM campaign_runs r
+                        LEFT JOIN campaign_settlements s ON s.run=r.id
+                        LEFT JOIN campaign_late_receipts l ON l.run=r.id WHERE r.trial=? AND r.mode='search'
                         ORDER BY r.generation DESC
                         LIMIT 1""", (binding["trial"],)).fetchone()
                     current.update(state="BOUND", trial=binding["trial"])
@@ -195,7 +197,7 @@ class Discovery:
                             state = "RUNNING" if run["expires"] > self.ledger.clock() else "RECOVERY_REQUIRED"
                         elif run["disposition"] in {"EXPIRED", "RETRYABLE"}:
                             state = "RECOVERY_REQUIRED"
-                        current.update(state=state, run=run["id"])
+                        current.update(state=state, run=run["id"], has_receipt=run["receipt"] is not None)
                 states.append(current)
         return states
 
@@ -234,7 +236,9 @@ class Discovery:
         if state["state"] == "BOUND":
             result = execute(campaigns, trial, worker, key, evaluator_digest)
         else:
-            result = recover(campaigns, state["run"], key)
+            run = state["run"]
+            result = (campaigns.evidence(trial, run, key) if state["has_receipt"]
+                      else recover(campaigns, run, key))
             retryable = {"PENDING_RUN_JOURNAL", "PARTIAL_AUTHENTICATED_SAMPLES", "LATE_EVIDENCE_ONLY", "RETRYABLE"}
             if retry_expired and state["state"] == "RECOVERY_REQUIRED" and result["disposition"] in retryable:
                 result = execute(campaigns, trial, worker, key, evaluator_digest)
@@ -243,7 +247,8 @@ class Discovery:
                     if result["disposition"] == "RETRYABLE" else state["state"]}
         observation_id = self.observe_run(question, trial, result["run"], key, "Authenticated campaign result")
         observation = self._find(question, observation_id, "observation")
-        return {**result, "plan": plan, "trial": trial, "state": "AWAITING_ASSESSMENT",
+        observed_state = "RECOVERY_REQUIRED" if result["disposition"] == "LATE_EVIDENCE_ONLY" else "AWAITING_ASSESSMENT"
+        return {**result, "plan": plan, "trial": trial, "state": observed_state,
                 "observation": observation_id, "scientific_verdict": _scientific_verdict(state["validation"], observation)}
 
     def assess(self, question: str, plan: str, verdict: str, analysis: str, evidence: list[str]) -> str:
