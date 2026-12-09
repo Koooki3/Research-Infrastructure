@@ -439,7 +439,7 @@ def score(config, dataset, seed):
         self.campaigns.initialize()
         self.assertEqual(before, self.campaigns.evidence(trial, run, self.key))
         with self.ledger.transaction(write=False) as db:
-            self.assertEqual(3, db.execute("PRAGMA user_version").fetchone()[0])
+            self.assertEqual(4, db.execute("PRAGMA user_version").fetchone()[0])
         with self.assertRaisesRegex(RIError, "historical holdout"):
             self.campaigns.authorize_final(trial, self.key)
 

@@ -92,7 +92,21 @@ SCHEMA = {
     "campaign_public_feedback": """(run TEXT PRIMARY KEY REFERENCES campaign_runs,
         campaign TEXT NOT NULL REFERENCES campaigns, trial TEXT NOT NULL REFERENCES campaign_proposals,
         artifact TEXT NOT NULL REFERENCES artifacts)""",
+    "question_visibility": """(question TEXT PRIMARY KEY REFERENCES questions,
+        visibility TEXT NOT NULL CHECK(visibility IN ('PUBLIC','PRIVATE')),
+        authority TEXT NOT NULL)""",
+    "split_exposure_modes": """(split_id TEXT PRIMARY KEY REFERENCES frozen_splits,
+        exposure_mode TEXT NOT NULL CHECK(exposure_mode IN ('OPEN_REPLAY','OPERATOR_DECLARED_SEALED')))""",
+    "agent_inbox": """(id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL CHECK(kind IN ('plan_proposal','candidate_proposal')),
+        target TEXT NOT NULL, payload TEXT NOT NULL, created_at REAL NOT NULL)""",
+    "agent_inbox_decisions": """(proposal_id TEXT PRIMARY KEY REFERENCES agent_inbox(id),
+        decision TEXT NOT NULL CHECK(decision IN ('ACCEPTED','REJECTED')),
+        reason TEXT NOT NULL, accepted_id TEXT, decided_at REAL NOT NULL)""",
 }
+
+EXPOSURE_MODES = ("OPEN_REPLAY", "OPERATOR_DECLARED_SEALED")
+MAX_PENDING_INBOX = 32
 
 
 class Sensitivity(StrEnum):
@@ -134,9 +148,9 @@ class Campaigns:
         self.ledger = ledger
 
     def initialize(self) -> None:
-        """Install an additive schema without rewriting v0.1-v0.4 rows or evidence."""
+        """Install an additive schema without rewriting v0.1-v0.5 rows or evidence."""
         with self.ledger.transaction() as db:
-            if db.execute("PRAGMA user_version").fetchone()[0] == 3:
+            if db.execute("PRAGMA user_version").fetchone()[0] == 4:
                 return
             for table, columns in SCHEMA.items():
                 db.execute(f"CREATE TABLE IF NOT EXISTS {table} {columns}")
@@ -144,11 +158,38 @@ class Campaigns:
                     db.execute(f"""CREATE TRIGGER IF NOT EXISTS {table}_{op} BEFORE {op} ON {table}
                                    BEGIN SELECT RAISE(ABORT, 'append-only campaign record'); END""")
             db.execute("CREATE INDEX IF NOT EXISTS campaign_proposal_campaign ON campaign_proposals(campaign)")
-            db.execute("PRAGMA user_version = 3")
+            db.execute("PRAGMA user_version = 4")
+
+    def set_question_visibility(self, question: str, key: bytes, visibility: Sensitivity) -> dict[str, str]:
+        """Explicitly classify a question as PUBLIC or PRIVATE; unclassified questions default closed."""
+        self.initialize()
+        authority = validate_key(key)
+        vis = Sensitivity(visibility)
+        if vis not in (Sensitivity.PUBLIC, Sensitivity.PRIVATE):
+            raise RIError("question visibility must be PUBLIC or PRIVATE")
+        with self.ledger.transaction() as db:
+            if not db.execute("SELECT 1 FROM questions WHERE id=?", (question,)).fetchone():
+                raise RIError("unknown research question")
+            existing = db.execute("SELECT visibility, authority FROM question_visibility WHERE question=?",
+                                  (question,)).fetchone()
+            if existing is not None:
+                if existing["visibility"] == vis:
+                    return {"question": question, "visibility": str(vis)}
+                raise RIError("question visibility is already frozen")
+            db.execute("INSERT INTO question_visibility VALUES (?, ?, ?)", (question, vis, authority))
+            return {"question": question, "visibility": str(vis)}
+
+    @staticmethod
+    def _is_question_public(db: sqlite3.Connection, question: str) -> bool:
+        if not has_table(db, "question_visibility"):
+            return False
+        row = db.execute("SELECT visibility FROM question_visibility WHERE question=?", (question,)).fetchone()
+        return row is not None and str(row["visibility"]) == Sensitivity.PUBLIC
 
     def register_split(self, key: bytes, *, family: str, split_name: str, dataset: bytes,
                        seeds: tuple[int, ...], sample_ids: tuple[str, ...] | None = None,
-                       generator: str | None = None, sealed: bool = True) -> str:
+                       generator: str | None = None, sealed: bool = True,
+                       exposure_mode: str | None = None) -> str:
         """Freeze an operator-owned dataset/generator/sample split identity."""
         self.initialize()
         authority = validate_key(key)
@@ -167,6 +208,11 @@ class Campaigns:
                 raise RIError("sample_ids must be non-empty and distinct")
             parsed_samples = cleaned
         parsed_generator = None if generator is None else required(generator)
+        resolved_mode = exposure_mode or ("OPERATOR_DECLARED_SEALED" if sealed else "OPEN_REPLAY")
+        if resolved_mode not in EXPOSURE_MODES:
+            raise RIError("unknown split exposure mode")
+        if resolved_mode == "OPERATOR_DECLARED_SEALED" and not sealed:
+            raise RIError("sealed exposure mode requires sealed=True")
         sealed_flag = 1 if sealed else 0
         with self.ledger.transaction() as db:
             data_id = self.ledger._put(db, dataset)
@@ -179,20 +225,45 @@ class Campaigns:
             if existing is not None:
                 if not hmac.compare_digest(existing["authority"], authority):
                     raise RIError("incorrect research authority")
+                prev_mode = self._split_exposure_mode(db, split_id)
+                if prev_mode is not None and prev_mode != resolved_mode:
+                    raise RIError("split exposure mode is already frozen")
                 return split_id
+            canonical_data = canonical(from_json(dataset))
             for row in db.execute("SELECT * FROM frozen_splits"):
                 other_seeds = tuple(from_json(row["seeds"]))
                 other_samples = None if row["sample_ids"] is None else tuple(from_json(row["sample_ids"]))
-                if row["family"] == family and not set(parsed_seeds).isdisjoint(other_seeds):
+                other_data = canonical(from_json(self.ledger._read(db, row["dataset"])))
+                seed_overlap = not set(parsed_seeds).isdisjoint(other_seeds)
+                if row["family"] == family and seed_overlap:
                     raise RIError("split overlaps an already registered split in the same family")
+                if parsed_generator is not None and row["generator"] == parsed_generator and seed_overlap:
+                    raise RIError("split overlaps an already registered split with the same generator")
                 if (parsed_samples is not None and other_samples is not None
                         and not set(parsed_samples).isdisjoint(other_samples)):
                     raise RIError("split overlaps already registered sample identifiers")
+                if other_data == canonical_data and seed_overlap:
+                    raise RIError("split overlaps an already registered dataset and seed manifest")
+            if resolved_mode == "OPERATOR_DECLARED_SEALED":
+                for row in db.execute("SELECT dataset, protocol, sensitivity FROM campaigns"):
+                    c_seeds = Protocol.parse(from_json(row["protocol"])).seeds
+                    c_data = canonical(from_json(self.ledger._read(db, row["dataset"])))
+                    if (row["sensitivity"] == Sensitivity.PUBLIC
+                            and c_data == canonical_data and not set(parsed_seeds).isdisjoint(c_seeds)):
+                        raise RIError("previously public dataset and seeds cannot be relabeled as sealed")
             db.execute("INSERT INTO frozen_splits VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                        (split_id, family, split_name, data_id, canonical(list(parsed_seeds)),
                         None if parsed_samples is None else canonical(list(parsed_samples)),
                         parsed_generator, authority, sealed_flag))
+            db.execute("INSERT INTO split_exposure_modes VALUES (?, ?)", (split_id, resolved_mode))
             return split_id
+
+    @staticmethod
+    def _split_exposure_mode(db: sqlite3.Connection, split_id: str) -> str | None:
+        if not has_table(db, "split_exposure_modes"):
+            return None
+        row = db.execute("SELECT exposure_mode FROM split_exposure_modes WHERE split_id=?", (split_id,)).fetchone()
+        return None if row is None else str(row["exposure_mode"])
 
     def authorize(self, key: bytes, *, budget_ms: int, deadline: int, purpose: str) -> str:
         """Create an operator-owned resource account; proposals never carry this credential."""
@@ -585,33 +656,45 @@ class Campaigns:
         return None if row is None else dict(row)
 
     def _split_manifest(self, db: sqlite3.Connection, campaign: sqlite3.Row
-                        ) -> tuple[str, tuple[int, ...], str, str | None, tuple[str, ...] | None]:
+                        ) -> tuple[str, tuple[int, ...], str, str | None, tuple[str, ...] | None, str | None]:
         protocol = Protocol.parse(from_json(campaign["protocol"]))
         split_row = self._campaign_split(db, campaign["id"])
         family = None if split_row is None else str(split_row["family"])
         sample_ids = (None if split_row is None or split_row["sample_ids"] is None
                       else tuple(str(item) for item in from_json(split_row["sample_ids"])))
+        generator = None if split_row is None or split_row["generator"] is None else str(split_row["generator"])
         return (canonical(from_json(self.ledger._read(db, campaign["dataset"]))),
-                protocol.seeds, str(campaign["evaluator"]), family, sample_ids)
+                protocol.seeds, str(campaign["evaluator"]), family, sample_ids, generator)
 
     @staticmethod
     def _overlapping_split(
-        first: tuple[str, tuple[int, ...], str, str | None, tuple[str, ...] | None],
-        second: tuple[str, tuple[int, ...], str, str | None, tuple[str, ...] | None],
+        first: tuple[str, tuple[int, ...], str, str | None, tuple[str, ...] | None, str | None],
+        second: tuple[str, tuple[int, ...], str, str | None, tuple[str, ...] | None, str | None],
     ) -> bool:
         if first[4] is not None and second[4] is not None and not set(first[4]).isdisjoint(second[4]):
             return True
-        if first[3] is not None and second[3] is not None:
-            if first[3] == second[3] and not set(first[1]).isdisjoint(second[1]):
-                return True
-            return first[0] == second[0] and not set(first[1]).isdisjoint(second[1])
-        if first[2] == second[2] and not set(first[1]).isdisjoint(second[1]):
+        seeds_overlap = not set(first[1]).isdisjoint(second[1])
+        if not seeds_overlap:
+            return False
+        if first[5] is not None and second[5] is not None and first[5] == second[5]:
             return True
-        return first[0] == second[0] and not set(first[1]).isdisjoint(second[1])
+        if first[3] is not None and second[3] is not None and first[3] == second[3]:
+            return True
+        if first[0] == second[0]:
+            return True
+        # Conservative evaluator+seed guard unless BOTH sides prove distinct generators, families, and disjoint samples.
+        distinct_proven_generators = (
+            first[5] is not None and second[5] is not None and first[5] != second[5]
+            and first[3] is not None and second[3] is not None and first[3] != second[3]
+            and first[4] is not None and second[4] is not None
+        )
+        if first[2] == second[2] and not distinct_proven_generators:
+            return True
+        return False
 
     def _reserved_final_overlap(
         self, db: sqlite3.Connection,
-        manifest: tuple[str, tuple[int, ...], str, str | None, tuple[str, ...] | None],
+        manifest: tuple[str, tuple[int, ...], str, str | None, tuple[str, ...] | None, str | None],
         except_auth: str | None = None,
         except_order: int | None = None,
     ) -> bool:
@@ -1018,6 +1101,182 @@ class Campaigns:
             proposal = self._get_trial(db, row["trial"])
             self._require_public(db, campaign, proposal["baseline"], proposal["candidate"], row["artifact"])
             return cast(dict[str, Any], from_json(self.ledger._read(db, row["artifact"])))
+
+    def submit_agent_plan(self, question: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Atomically enqueue a least-privilege Agent plan proposal into agent_inbox."""
+        self.initialize()
+        if payload.get("fidelity") not in {"theory", "counterexample", "pilot", "validation"}:
+            raise RIError("least-privilege Agent can only propose non-holdout plans")
+        exp_info = float(payload["expected_information"])
+        res_val = float(payload["research_value"])
+        if not 0 < exp_info <= 1 or not 0 < res_val <= 1:
+            raise RIError("normalized research value and expected information must be in (0, 1]")
+        cleaned = {
+            "hypothesis": required(str(payload["hypothesis"])),
+            "task": required(str(payload["task"])),
+            "discriminator": required(str(payload["discriminator"])),
+            "fidelity": str(payload["fidelity"]),
+            "expected_information": exp_info,
+            "research_value": res_val,
+            "cost_ms": integer(payload["cost_ms"], 1, 86_400_000),
+            "validation": payload.get("validation"),
+        }
+        with self.ledger.transaction() as db:
+            if not self._is_question_public(db, question):
+                raise RIError("question is not approved for least-privilege Agent access")
+            if not db.execute("SELECT 1 FROM hypotheses WHERE id=? AND question=?",
+                              (cleaned["hypothesis"], question)).fetchone():
+                raise RIError("hypothesis does not belong to this question")
+            prop_id = identity(["agent-inbox-v1", "plan_proposal", question, cleaned])
+            if db.execute("SELECT 1 FROM agent_inbox WHERE id=?", (prop_id,)).fetchone():
+                return {"id": prop_id, "state": "PENDING_OPERATOR_APPROVAL", "deduplicated": True}
+            pending = int(db.execute("""SELECT COUNT(*) FROM agent_inbox i
+                LEFT JOIN agent_inbox_decisions d ON d.proposal_id=i.id
+                WHERE i.target=? AND i.kind='plan_proposal' AND d.proposal_id IS NULL""",
+                                     (question,)).fetchone()[0])
+            if pending >= MAX_PENDING_INBOX:
+                raise RIError("agent plan proposal inbox limit reached")
+            db.execute("INSERT INTO agent_inbox VALUES (?, ?, ?, ?, ?)",
+                       (prop_id, "plan_proposal", question, canonical(cleaned), self.ledger.clock()))
+            return {"id": prop_id, "state": "PENDING_OPERATOR_APPROVAL", "deduplicated": False}
+
+    def submit_agent_candidate(self, campaign: str, candidate: bytes, rationale: str, *,
+                               expected: str, expected_revision: int | None = None) -> dict[str, Any]:
+        """Atomically verify PUBLIC status and enqueue an Agent candidate into agent_inbox (no TOCTOU)."""
+        self.initialize()
+        normalized = validate_config(candidate)
+        rationale = required(rationale)
+        with self.ledger.transaction() as db:
+            row = self._get_campaign(db, campaign)
+            self._open(db, row)
+            incumbent, sequence = self._incumbent(db, row)
+            self._require_public(db, row, incumbent)
+            rev = sequence if expected_revision is None else integer(expected_revision, 0, 2**53 - 1)
+            if (expected, rev) != (incumbent, sequence):
+                raise RIError("proposal baseline is no longer the incumbent")
+            if digest(normalized) == incumbent or validate_config(self.ledger._read(db, incumbent)) == normalized:
+                raise RIError("candidate must differ from the incumbent configuration")
+            payload = {
+                "candidate": from_json(normalized), "candidate_sha256": digest(normalized),
+                "rationale": rationale, "expected": expected, "expected_revision": rev,
+            }
+            prop_id = identity(["agent-inbox-v1", "candidate_proposal", campaign, payload])
+            if db.execute("SELECT 1 FROM agent_inbox WHERE id=?", (prop_id,)).fetchone():
+                return {"id": prop_id, "state": "PENDING_OPERATOR_APPROVAL", "deduplicated": True}
+            pending = int(db.execute("""SELECT COUNT(*) FROM agent_inbox i
+                LEFT JOIN agent_inbox_decisions d ON d.proposal_id=i.id
+                WHERE i.target=? AND i.kind='candidate_proposal' AND d.proposal_id IS NULL""",
+                                     (campaign,)).fetchone()[0])
+            if pending >= MAX_PENDING_INBOX:
+                raise RIError("agent candidate proposal inbox limit reached")
+            db.execute("INSERT INTO agent_inbox VALUES (?, ?, ?, ?, ?)",
+                       (prop_id, "candidate_proposal", campaign, canonical(payload), self.ledger.clock()))
+            return {"id": prop_id, "state": "PENDING_OPERATOR_APPROVAL", "deduplicated": False}
+
+    def list_agent_inbox(self, target: str | None = None, *, public_only: bool = False) -> list[dict[str, Any]]:
+        """List Agent inbox proposals and their operator acceptance/rejection status."""
+        with self.ledger.transaction(write=False) as db:
+            if not has_table(db, "agent_inbox"):
+                return []
+            query = """SELECT i.*, d.decision, d.reason AS decision_reason, d.accepted_id, d.decided_at
+                FROM agent_inbox i LEFT JOIN agent_inbox_decisions d ON d.proposal_id=i.id"""
+            params: tuple[Any, ...] = ()
+            if target is not None:
+                query += " WHERE i.target=?"
+                params = (target,)
+            query += " ORDER BY i.rowid"
+            entries: list[dict[str, Any]] = []
+            for row in db.execute(query, params):
+                if public_only:
+                    if row["kind"] == "plan_proposal" and not self._is_question_public(db, row["target"]):
+                        continue
+                    if row["kind"] == "candidate_proposal":
+                        c_row = self._get_campaign(db, row["target"])
+                        inc, _ = self._incumbent(db, c_row)
+                        try:
+                            self._require_public(db, c_row, inc)
+                        except RIError:
+                            continue
+                entries.append({
+                    "id": row["id"], "kind": row["kind"], "target": row["target"],
+                    "payload": from_json(row["payload"]), "created_at": row["created_at"],
+                    "status": row["decision"] or "PENDING",
+                    "decision_reason": row["decision_reason"],
+                    "accepted_id": row["accepted_id"], "decided_at": row["decided_at"],
+                })
+            return entries
+
+    def accept_agent_proposal(self, proposal_id: str, key: bytes, *,
+                              reason: str = "operator approved") -> dict[str, Any]:
+        """Operator reviews and promotes an Agent inbox proposal into an authoritative plan or trial."""
+        from .discovery import Discovery, ResearchPlan, ValidationContract
+
+        self.initialize()
+        authority = validate_key(key)
+        reason = required(reason)
+        with self.ledger.transaction(write=False) as db:
+            item = db.execute("SELECT * FROM agent_inbox WHERE id=?", (proposal_id,)).fetchone()
+            if item is None:
+                raise RIError("unknown agent inbox proposal")
+            if db.execute("SELECT 1 FROM agent_inbox_decisions WHERE proposal_id=?", (proposal_id,)).fetchone():
+                raise RIError("agent inbox proposal already decided")
+            kind, target, payload = str(item["kind"]), str(item["target"]), from_json(item["payload"])
+            if kind == "candidate_proposal":
+                self._authority(self._get_campaign(db, target), key)
+            else:
+                vis = db.execute("SELECT authority FROM question_visibility WHERE question=?", (target,)).fetchone()
+                if vis is not None and not hmac.compare_digest(vis["authority"], authority):
+                    raise RIError("incorrect research authority")
+        if kind == "candidate_proposal":
+            accepted_id = self.propose(
+                target, canonical(payload["candidate"]).encode(), payload["rationale"],
+                expected=payload["expected"], expected_revision=payload["expected_revision"],
+            )
+        else:
+            raw_val = payload.get("validation")
+            val = None
+            if isinstance(raw_val, dict):
+                val = ValidationContract(
+                    str(raw_val["metric"]), float(raw_val["support_at_least"]), float(raw_val["oppose_at_most"]),
+                    unit=raw_val.get("unit"), direction=raw_val.get("direction"),
+                    aggregation=str(raw_val.get("aggregation", "min_paired_signed_effect")),
+                )
+            accepted_id = Discovery(self.ledger).plan(
+                target,
+                ResearchPlan(payload["hypothesis"], payload["task"], payload["discriminator"], payload["fidelity"],
+                             payload["expected_information"], payload["research_value"], payload["cost_ms"]),
+                validation=val,
+            )
+        with self.ledger.transaction() as db:
+            if db.execute("SELECT 1 FROM agent_inbox_decisions WHERE proposal_id=?", (proposal_id,)).fetchone():
+                raise RIError("agent inbox proposal already decided")
+            now = self.ledger.clock()
+            db.execute("INSERT INTO agent_inbox_decisions VALUES (?, 'ACCEPTED', ?, ?, ?)",
+                       (proposal_id, reason, accepted_id, now))
+            return {"proposal_id": proposal_id, "decision": "ACCEPTED", "accepted_id": accepted_id, "reason": reason}
+
+    def reject_agent_proposal(self, proposal_id: str, key: bytes, reason: str) -> dict[str, Any]:
+        """Operator explicitly rejects an Agent inbox proposal with structured feedback."""
+        self.initialize()
+        authority = validate_key(key)
+        reason = required(reason)
+        with self.ledger.transaction() as db:
+            item = db.execute("SELECT * FROM agent_inbox WHERE id=?", (proposal_id,)).fetchone()
+            if item is None:
+                raise RIError("unknown agent inbox proposal")
+            if item["kind"] == "candidate_proposal":
+                self._authority(self._get_campaign(db, item["target"]), key)
+            else:
+                vis = db.execute("SELECT authority FROM question_visibility WHERE question=?",
+                                 (item["target"],)).fetchone()
+                if vis is not None and not hmac.compare_digest(vis["authority"], authority):
+                    raise RIError("incorrect research authority")
+            if db.execute("SELECT 1 FROM agent_inbox_decisions WHERE proposal_id=?", (proposal_id,)).fetchone():
+                raise RIError("agent inbox proposal already decided")
+            now = self.ledger.clock()
+            db.execute("INSERT INTO agent_inbox_decisions VALUES (?, 'REJECTED', ?, NULL, ?)",
+                       (proposal_id, reason, now))
+            return {"proposal_id": proposal_id, "decision": "REJECTED", "reason": reason}
 
     @staticmethod
     def _data_purpose(db: sqlite3.Connection, campaign: str) -> DataPurpose:

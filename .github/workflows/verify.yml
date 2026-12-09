@@ -21,7 +21,19 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: python -m pip install . ruff==0.15.1 mypy==1.20.2 setuptools==82.0.1 wheel==0.47.0
       - run: python evaluation/fetch_ei.py
-      - run: python evaluation/verify_ei.py --scripts work/ci-ei --evidence work/ci-ei.json --base $(git rev-parse HEAD~1)
+      - name: Run pinned EI verification over full PR or push diff base
+        shell: bash
+        run: |
+          BASE="${{ github.event.pull_request.base.sha }}"
+          if [ -z "$BASE" ]; then
+            BEFORE="${{ github.event.before }}"
+            if [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+              BASE="$BEFORE"
+            else
+              BASE="$(git rev-parse HEAD~1)"
+            fi
+          fi
+          python evaluation/verify_ei.py --scripts work/ci-ei --evidence work/ci-ei.json --base "$BASE"
       - name: Smoke-test the installed CLI
         run: ${{ runner.os == 'Windows' && 'ri.exe' || 'ri' }} demo
       - name: Reconstruct historical negative control
@@ -55,8 +67,11 @@ jobs:
           sudo install -m 0755 build/bwrap /usr/bin/bwrap
       - run: python evaluation/fetch_ei.py
       - run: python evaluation/verify_git_isolation.py
+      - run: python evaluation/verify_agent_isolation.py
       - run: python evaluation/science_quality.py
       - run: python evaluation/science_benchmark.py
+      - name: Run 4D correlated multidimensional flow adoption study
+        run: python examples/multidim_flow_study.py --work "$RUNNER_TEMP/ri-v06-multidim"
       - name: Replay the published synthetic Gaussian study
         run: |
           python examples/flow_discovery.py --work "$RUNNER_TEMP/ri-public-replay" --ewk work/ci-ei/ewk.py

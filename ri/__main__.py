@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 from . import __version__
-from .campaign import Campaigns, DataPurpose, Sensitivity
+from .campaign import EXPOSURE_MODES, Campaigns, DataPurpose, Sensitivity
 from .campaign_runner import execute, recover
 from .contracts import AGGREGATIONS, MetricContract, Protocol, RIError, from_json, read_artifact
 from .engineering import check_candidate, create_workspace, resolve_capability
@@ -82,6 +82,22 @@ def parser() -> argparse.ArgumentParser:
     split.add_argument("--sample-ids", nargs="+")
     split.add_argument("--generator")
     split.add_argument("--unsealed", action="store_true")
+    split.add_argument("--exposure-mode", choices=EXPOSURE_MODES)
+    qvis = campaign_commands.add_parser("set-question-visibility",
+                                        help="explicitly classify a question as PUBLIC or PRIVATE")
+    qvis.add_argument("question")
+    qvis.add_argument("--visibility", choices=("PUBLIC", "PRIVATE"), required=True)
+    qvis.add_argument("--key", type=Path, required=True)
+    inbox = campaign_commands.add_parser("inbox", help="list pending and decided Agent proposals")
+    inbox.add_argument("--target")
+    accept = campaign_commands.add_parser("accept-proposal", help="approve an Agent inbox proposal")
+    accept.add_argument("proposal")
+    accept.add_argument("--key", type=Path, required=True)
+    accept.add_argument("--reason", default="operator approved")
+    reject = campaign_commands.add_parser("reject-proposal", help="reject an Agent inbox proposal with feedback")
+    reject.add_argument("proposal")
+    reject.add_argument("--key", type=Path, required=True)
+    reject.add_argument("--reason", required=True)
     propose = campaign_commands.add_parser("propose", help="register an edit to the incumbent JSON configuration")
     propose.add_argument("campaign")
     propose.add_argument("--expected", required=True, help="incumbent digest returned by status")
@@ -180,12 +196,19 @@ def parser() -> argparse.ArgumentParser:
     plan.add_argument("--aggregation", choices=AGGREGATIONS, default="min_paired_signed_effect")
     claims = research.add_parser("claims", help="show lifecycle status of claims and unresolved counterexamples")
     claims.add_argument("question")
-    export = research.add_parser("export", help="export a minimal reproducible research package")
+    props = research.add_parser("propositions", help="show dynamic validity status of empirical propositions")
+    props.add_argument("question")
+    export = research.add_parser("export", help="export an atomic reproducible research package")
     export.add_argument("question")
     export.add_argument("--out", type=Path, required=True)
     export.add_argument("--audience", choices=("operator", "public"), default="operator")
     export.add_argument("--public-only", action="store_true")
+    export.add_argument("--package-mode", choices=("SUMMARY_ONLY", "REPLAYABLE_PACKAGE"),
+                        default="REPLAYABLE_PACKAGE")
+    export.add_argument("--approve-public-metadata", action="store_true")
     export.add_argument("--replay-command")
+    vpkg = research.add_parser("verify-package", help="independently verify an exported research package")
+    vpkg.add_argument("package", type=Path)
     bind_plan = research.add_parser("bind-trial", help="freeze the exact trial before acquiring its lease")
     bind_plan.add_argument("question")
     bind_plan.add_argument("plan")
@@ -315,8 +338,12 @@ def dispatch_agent(ledger: Ledger, args: argparse.Namespace) -> object:
 def dispatch_discovery(ledger: Ledger, args: argparse.Namespace) -> object:
     from .discovery import Discovery, ResearchPlan, ValidationContract
 
+    if args.operation == "verify-package":
+        from .report import verify_research_package
+
+        return verify_research_package(args.package)
     research = Discovery(ledger)
-    question = args.question
+    question = str(args.question)
     match args.operation:
         case "records":
             return research.records(question)
@@ -332,11 +359,16 @@ def dispatch_discovery(ledger: Ledger, args: argparse.Namespace) -> object:
             return {"id": research.plan(question, plan, validation=validation)}
         case "claims":
             return research.claim_states(question)
+        case "propositions":
+            return research.proposition_states(question)
         case "export":
             from .report import export_research_package
 
-            return export_research_package(ledger, question, args.out, audience=args.audience,
-                                           public_only=args.public_only, replay_command=args.replay_command)
+            return export_research_package(
+                ledger, question, args.out, audience=args.audience,
+                public_only=args.public_only, package_mode=args.package_mode,
+                replay_command=args.replay_command, approve_public_metadata=args.approve_public_metadata,
+            )
         case "bind-trial":
             return {"id": research.bind_trial(question, args.plan, args.trial)}
         case "advance":
@@ -392,7 +424,17 @@ def dispatch_campaign(campaigns: Campaigns, args: argparse.Namespace) -> object:
                 read_artifact(args.key), family=args.family, split_name=args.split_name,
                 dataset=read_artifact(args.dataset), seeds=tuple(args.seeds),
                 sample_ids=None if args.sample_ids is None else tuple(args.sample_ids),
-                generator=args.generator, sealed=not args.unsealed)}
+                generator=args.generator, sealed=not args.unsealed,
+                exposure_mode=args.exposure_mode)}
+        case "set-question-visibility":
+            return campaigns.set_question_visibility(args.question, read_artifact(args.key),
+                                                     Sensitivity(args.visibility))
+        case "inbox":
+            return campaigns.list_agent_inbox(args.target)
+        case "accept-proposal":
+            return campaigns.accept_agent_proposal(args.proposal, read_artifact(args.key), reason=args.reason)
+        case "reject-proposal":
+            return campaigns.reject_agent_proposal(args.proposal, read_artifact(args.key), args.reason)
         case "authorize":
             return {"id": campaigns.authorize(read_artifact(args.key), budget_ms=args.budget_ms,
                                               deadline=args.deadline, purpose=args.purpose)}

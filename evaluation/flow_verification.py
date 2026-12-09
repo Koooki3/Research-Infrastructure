@@ -65,7 +65,8 @@ def score(config, dataset, seed):
     angle = bool(config["angle"])
     rng = random.Random(seed)
     errors = []
-    for lo, hi in dataset["bands"].values():
+    for band in sorted(dataset["bands"]):
+        lo, hi = dataset["bands"][band]
         for _ in range(dataset["draws"]):
             sigma = 2.0 ** rng.uniform(lo, hi)
             for steps in dataset["steps"]:
@@ -224,11 +225,80 @@ def evaluate_seeds(seeds: list[int], *, bands: dict[str, list[float]] = BANDS,
     rows: list[dict[str, Any]] = []
     for replicate, seed in enumerate(seeds):
         generator = random.Random(seed)
-        for band, (lo, hi) in bands.items():
+        for band in sorted(bands):
+            lo, hi = bands[band]
             for _ in range(draws):
                 sigma = 2 ** generator.uniform(lo, hi)
                 rows.extend({"replicate": replicate, "band": band, **measure(sigma, n)} for n in steps)
     return rows
+
+
+def build_confirmatory_report(ledger_path: Path, key: bytes, protocol_path: Path, split: str,
+                              trial: str, run_id: str, out: Path, *, mode: str) -> dict[str, Any]:
+    """Idempotently build & cross-verify a confirmatory report from an already-settled RI receipt (F65)."""
+    from ri.campaign import Campaigns
+    from ri.discovery import Discovery
+    from ri.ledger import Ledger
+    from ri.receipts import open_receipt
+
+    raw = protocol_path.read_bytes()
+    protocol_doc = json.loads(raw)
+    seeds = tuple(sorted(int(s) for s in protocol_doc["splits"][split]))
+    ledger = Ledger(ledger_path)
+    campaigns = Campaigns(ledger)
+    discovery = Discovery(ledger)
+    ev = campaigns.evidence(trial, run_id, key)
+    inputs = campaigns.inputs(trial)
+    with ledger.transaction(write=False) as db:
+        camp_row = campaigns._get_campaign(db, inputs.campaign)
+        receipt = open_receipt(ledger._read(db, ev["receipt"]), key, camp_row["authority"])
+    if receipt["observation"]["outcome"] != "ok":
+        raise ValueError(f"cannot build confirmatory summary from non-ok receipt: {receipt['observation']['outcome']}")
+    # Cross-verify every diagnostic per-seed mean directly against the authenticated receipt's raw scores!
+    rows = evaluate_seeds(list(seeds))
+    receipt_scores = {int(seed): (float(b_score), float(c_score))
+                      for seed, b_score, c_score in receipt["observation"]["scores"]}
+    for replicate, seed in enumerate(seeds):
+        rep_rows = [r for r in rows if r["replicate"] == replicate]
+        diag_u = fmean(r["uniform_error"] for r in rep_rows)
+        diag_a = fmean(r["angle_error"] for r in rep_rows)
+        rec_u, rec_a = receipt_scores[seed]
+        if (not math.isclose(diag_u, rec_u, abs_tol=1e-11, rel_tol=1e-11)
+                or not math.isclose(diag_a, rec_a, abs_tol=1e-11, rel_tol=1e-11)):
+            raise ValueError(f"diagnostic breakdown disagrees with authenticated receipt on seed {seed}")
+    question = ledger.question(
+        "Does variance-angle time meshing reduce mean terminal log-scale error across Gaussian scale bands?"
+    )
+    records = discovery.records(question)
+    obs = next((r for r in records if r["kind"] == "observation" and r.get("run") == run_id), None)
+    report = {
+        "mode": mode,
+        "protocol_sha256": hashlib.sha256(raw).hexdigest(),
+        "split": split,
+        "primary_metric_authenticated_by_receipt": True,
+        "diagnostic_breakdown_replay": "INDEPENDENT_NON_FEEDBACK_REPLAY_MATCHED_TO_RECEIPT",
+        "receipt_sha256": ev["receipt"],
+        "receipt_scores_by_seed": {str(k): list(v) for k, v in sorted(receipt_scores.items())},
+        "ri_binding": {
+            "question": question, "campaign": inputs.campaign,
+            "trial": trial, "run": run_id, "split_id": ev["split_id"],
+            "observation": None if obs is None else obs["id"],
+            "signed_effect": None if obs is None else obs["signed_effect"],
+        },
+        "summary": summarize(rows),
+        "rows": rows,
+    }
+    tmp = out.with_suffix(out.suffix + f".tmp-{secrets.token_hex(6)}")
+    try:
+        with tmp.open("x", encoding="utf-8") as stream:
+            json.dump(report, stream, indent=2)
+        if out.exists():
+            raise FileExistsError(f"refusing to overwrite existing report: {out}")
+        tmp.rename(out)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    return report
 
 
 def run_ri_confirmatory(ledger_path: Path, key: bytes, protocol_path: Path, split: str, out: Path,
@@ -242,6 +312,8 @@ def run_ri_confirmatory(ledger_path: Path, key: bytes, protocol_path: Path, spli
 
     if mode not in {"public-replay", "sealed-confirmatory"}:
         raise ValueError("mode must be public-replay or sealed-confirmatory")
+    if out.exists():
+        raise FileExistsError(f"refusing to overwrite existing output: {out}")
     raw = protocol_path.read_bytes()
     protocol_doc = json.loads(raw)
     expected = (fingerprint(), STEPS, BANDS, DRAWS, EPSILON, RULES)
@@ -272,6 +344,7 @@ def run_ri_confirmatory(ledger_path: Path, key: bytes, protocol_path: Path, spli
         dataset=dataset, seeds=seeds,
         sample_ids=tuple(f"{family}-{split}-{seed}" for seed in seeds),
         generator=digest(MECHANISM_EVALUATOR), sealed=(mode == "sealed-confirmatory"),
+        exposure_mode="OPERATOR_DECLARED_SEALED" if mode == "sealed-confirmatory" else "OPEN_REPLAY",
     )
     deadline = int(time.time()) + 3600
     spec = Protocol(seeds, "min", 1e-6, -1e-6, 1, 15, 15)
@@ -319,24 +392,15 @@ def run_ri_confirmatory(ledger_path: Path, key: bytes, protocol_path: Path, spli
             ),
             [assess_id], [],
         )
-    rows = evaluate_seeds(list(seeds))
-    report = {
-        "mode": mode, "protocol_sha256": hashlib.sha256(raw).hexdigest(), "split": split,
-        "ri_binding": {
-            "question": question, "hypothesis": hypothesis, "campaign": camp_id,
-            "trial": trial, "run": exec_result["run"], "split_id": split_id,
-            "authorization": auth_id, "observation": obs_id, "assessment": assess_id,
-            "proposition": prop_id, "verdict": verdict, "signed_effect": effects,
-        },
-        "summary": summarize(rows),
-        "rows": rows,
-    }
-    with out.open("x", encoding="utf-8") as stream:
-        json.dump(report, stream, indent=2)
+    report = build_confirmatory_report(ledger_path, key, protocol_path, split, trial, exec_result["run"], out, mode=mode)
+    report["ri_binding"].update(hypothesis=hypothesis, authorization=auth_id, assessment=assess_id,
+                                proposition=prop_id, verdict=verdict)
     return report
 
 
-def run(protocol_path: Path, split: str, out: Path) -> None:
+def run(protocol_path: Path, split: str, out: Path, *, allow_open_exploratory: bool = False) -> None:
+    if split == "final" and not allow_open_exploratory:
+        raise ValueError("standalone unsealed run refuses final split; use --ri-ledger or --allow-open-exploratory")
     raw = protocol_path.read_bytes()
     protocol = json.loads(raw)
     expected = (fingerprint(), STEPS, BANDS, DRAWS, EPSILON, RULES)
@@ -345,7 +409,8 @@ def run(protocol_path: Path, split: str, out: Path) -> None:
         raise ValueError("execution does not match the preregistered implementation or rules")
     with out.open("x", encoding="utf-8") as stream:
         rows = evaluate_seeds(protocol["splits"][split])
-        json.dump({"protocol_sha256": hashlib.sha256(raw).hexdigest(), "split": split,
+        json.dump({"mode": "OPEN_EXPLORATORY_STANDALONE_UNSEALED",
+                   "protocol_sha256": hashlib.sha256(raw).hexdigest(), "split": split,
                    "summary": summarize(rows), "rows": rows}, stream, indent=2)
 
 
@@ -357,17 +422,24 @@ def main() -> None:
     parser.add_argument("--ri-ledger", type=Path, help="bind execution to an authoritative RI ledger")
     parser.add_argument("--key", type=Path, help="operator execution key for RI-bound execution")
     parser.add_argument("--mode", choices=("public-replay", "sealed-confirmatory"), default="sealed-confirmatory")
+    parser.add_argument("--recover-trial", help="recover report from an already-settled trial without new holdout")
+    parser.add_argument("--recover-run", help="recover report from an already-settled run without new holdout")
+    parser.add_argument("--allow-open-exploratory", action="store_true",
+                        help="explicitly allow standalone unsealed evaluation on open exploratory splits")
     args = parser.parse_args()
     if bool(args.split) != bool(args.out):
         parser.error("execution requires both --split and --out")
     if args.ri_ledger and not (args.split and args.key):
         parser.error("--ri-ledger requires --split, --out, and --key")
     if args.split:
-        if args.ri_ledger:
+        if args.ri_ledger and args.recover_trial and args.recover_run:
+            build_confirmatory_report(args.ri_ledger, args.key.read_bytes(), args.protocol, args.split,
+                                      args.recover_trial, args.recover_run, args.out, mode=args.mode)
+        elif args.ri_ledger:
             run_ri_confirmatory(args.ri_ledger, args.key.read_bytes(), args.protocol, args.split,
                                 args.out, mode=args.mode)
         else:
-            run(args.protocol, args.split, args.out)
+            run(args.protocol, args.split, args.out, allow_open_exploratory=args.allow_open_exploratory)
     else:
         with args.protocol.open("x", encoding="utf-8") as stream:
             json.dump(freeze(), stream, indent=2)

@@ -79,6 +79,7 @@ def main() -> None:
         question = ledger.question(
             "In exact scalar Gaussian flow matching at fixed midpoint NFE, when does variance-angle meshing fail?"
         )
+        campaigns.set_question_visibility(question, key, Sensitivity.PUBLIC)
         hypothesis = ledger.hypothesis(
             question,
             "Variance-angle meshing reduces terminal log-scale error across scale bands.",
@@ -135,17 +136,22 @@ def main() -> None:
             "--research-value", "0.9", "--cost-ms", "10000",
         ], cwd=root, env=env)
 
-        # 3. Operator executes extreme-scale trial -> SUPPORTS, publishes public feedback
+        # 3. Operator approves Agent candidate from inbox, executes extreme-scale trial -> SUPPORTS
+        approved_cand = _run_json([
+            str(ri_exe), "--db", str(db_path), "campaign", "accept-proposal", agent_prop["id"],
+            "--key", str(key_path), "--reason", "operator approved extreme-scale candidate",
+        ], cwd=root, env=env)
+        trial_ext = approved_cand["accepted_id"]
         plan_ext = discovery.plan(
             question, ResearchPlan(hypothesis, "extreme scale test", "paired log error", "pilot", 0.8, 0.9, 10_000),
             validation=ValidationContract(METRIC_NAME, 1e-6, -1e-6, unit=METRIC_UNIT, direction="min"),
         )
-        discovery.bind_trial(question, plan_ext, agent_prop["id"])
-        res_ext = execute(campaigns, agent_prop["id"], "prod-operator", key, digest(MECHANISM_EVALUATOR))
-        obs_ext = discovery.observe_run(question, agent_prop["id"], res_ext["run"], key, "Extreme scale run")
+        discovery.bind_trial(question, plan_ext, trial_ext)
+        res_ext = execute(campaigns, trial_ext, "prod-operator", key, digest(MECHANISM_EVALUATOR))
+        obs_ext = discovery.observe_run(question, trial_ext, res_ext["run"], key, "Extreme scale run")
         ass_ext = discovery.assess(question, plan_ext, "SUPPORTS", "Angle improved extreme scales", [obs_ext])
         _run_json([str(ri_exe), "--db", str(db_path), "campaign", "publish-feedback",
-                   agent_prop["id"], res_ext["run"], "--key", str(key_path)], cwd=root, env=env)
+                   trial_ext, res_ext["run"], "--key", str(key_path)], cwd=root, env=env)
         agent_fb = _run_json([str(ri_exe), "--db", str(db_path), "agent", "feedback", res_ext["run"]],
                              cwd=root, env=env)
         if agent_fb["metric_contract"]["name"] != METRIC_NAME:
@@ -209,13 +215,19 @@ def main() -> None:
         conf = run_ri_confirmatory(root / "confirmatory.sqlite3", key, proto_path, "final",
                                    root / "confirmatory-out.json", mode="sealed-confirmatory")
 
-        # 6. Export reproducible research package (operator & public-only)
+        # 6. Export atomic reproducible research package and independently verify without DB
         pkg_dir = root / "research-package"
         exported = _run_json([
             str(ri_exe), "--db", str(db_path), "discovery", "export", question,
             "--out", str(pkg_dir), "--audience", "public", "--public-only",
+            "--approve-public-metadata",
             "--replay-command", "python evaluation/verify_production_workflow.py",
         ], cwd=root, env=env)
+        verified_pkg = _run_json([
+            str(ri_exe), "--db", str(db_path), "discovery", "verify-package", str(pkg_dir),
+        ], cwd=root, env=env)
+        if not verified_pkg.get("verified"):
+            raise SystemExit("independent package verification failed")
         manifest = json.loads((pkg_dir / "manifest.json").read_bytes())
         if len(manifest["bundle"]["active_claims"]) != 1 or len(manifest["bundle"]["superseded_claims"]) != 1:
             raise SystemExit("research package did not separate active and superseded claims")
@@ -232,6 +244,7 @@ def main() -> None:
             "installed_version": version_out,
             "formal_identity": formal_id[:12],
             "agent_plan_submitted": agent_plan["state"],
+            "package_verified_offline": verified_pkg["verified"],
             "counterexample_verdict": "OPPOSES",
             "claim_lifecycle": {"initial": "SUPERSEDED", "revised": "ACTIVE"},
             "sealed_confirmatory_verdict": conf["ri_binding"]["verdict"],

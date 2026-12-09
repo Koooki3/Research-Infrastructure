@@ -82,7 +82,8 @@ def main() -> None:
         split_id = campaign.register_split(
             key, family="public-gaussian-flow-v03", split_name=phase, dataset=data_bytes, seeds=seeds,
             sample_ids=tuple(f"gaussian-v03-{phase}-{seed}" for seed in seeds),
-            generator=digest(evaluator), sealed=(purpose == DataPurpose.FINAL_HOLDOUT))
+            generator=digest(evaluator), sealed=(purpose == DataPurpose.FINAL_HOLDOUT),
+            exposure_mode="OPEN_REPLAY")
         stage_splits[phase] = split_id
         stages[phase] = campaign.create(hypotheses[0], protocol, evaluator=evaluator,
                                        dataset=data_bytes, initial=initial,

@@ -137,6 +137,7 @@ def _task_agent_discovery_and_least_privilege() -> dict[str, Any]:
         ev = b"def score(config, dataset, seed): return config['v'] + seed\n"
         proto = Protocol((1, 2), "max", 1, -1, 1, 4, 2)
         q = ledger.question("Can a least-privilege Agent discover public briefs without seeing private runs?")
+        campaigns.set_question_visibility(q, key, Sensitivity.PUBLIC)
         h = ledger.hypothesis(q, "P", "F", "A")
         deadline = int(time.time()) + 3600
         pub_c = campaigns.create(h, proto, evaluator=ev, dataset=b'{"p":1}', initial=b'{"v":0}',
@@ -169,7 +170,7 @@ def _task_agent_discovery_and_least_privilege() -> dict[str, Any]:
         tools_ok = len(replies[1]["tools"]) == 5
         pub_ok = not replies[2].get("isError") and replies[2]["structuredContent"]["campaign"] == pub_c
         priv_denied = bool(replies[3].get("isError"))
-        prop_ok = not replies[4].get("isError") and replies[4]["structuredContent"]["state"] == "PENDING_OPERATOR_EXECUTION"
+        prop_ok = not replies[4].get("isError") and replies[4]["structuredContent"]["state"] == "PENDING_OPERATOR_APPROVAL"
         # Ensure agent cannot directly create holdout plans
         holdout_denied = False
         try:

@@ -1,8 +1,10 @@
 """Least-privilege general RI interface and stdio MCP server for native Agents.
 
-This boundary never accepts or reads operator execution keys, cannot acquire leases,
-cannot bind trials, cannot authorize final holdouts, and cannot read private or
-restricted artifacts.
+Trust boundary (F61): this module enforces interface-level least privilege
+(TRUSTED_LOCAL_API_ONLY). It never accepts or reads operator keys, writes only to
+agent_inbox, and reads only explicitly PUBLIC non-holdout projections. True OS-level
+isolation against a shell-capable Agent requires running the Agent under an external
+sandbox or separate OS identity without file access to the SQLite ledger or key.
 """
 from __future__ import annotations
 
@@ -20,6 +22,32 @@ PROTOCOL = "2025-06-18"
 SERVER = "ri_agent"
 
 
+def _strict_str(value: object, name: str) -> str:
+    if not isinstance(value, str):
+        raise RIError(f"{name} must be a string")
+    return value
+
+
+def _strict_int(value: object, name: str) -> int:
+    if type(value) is not int:
+        raise RIError(f"{name} must be an integer")
+    return value
+
+
+def _strict_number(value: object, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise RIError(f"{name} must be a number")
+    return float(value)
+
+
+def _check_keys(args: dict[str, Any], required_keys: set[str], optional_keys: set[str]) -> None:
+    allowed = required_keys | optional_keys
+    extra = set(args) - allowed
+    missing = required_keys - set(args)
+    if extra or missing:
+        raise RIError("tool arguments do not match schema")
+
+
 def public_brief(ledger: Ledger, campaign: str) -> dict[str, Any]:
     return Campaigns(ledger).public_brief(campaign)
 
@@ -31,11 +59,12 @@ def public_feedback(ledger: Ledger, run: str) -> dict[str, Any]:
 def research_overview(ledger: Ledger, question: str, *, remaining_ms: int | None = None) -> dict[str, Any]:
     discovery = Discovery(ledger)
     bundle = discovery.export_bundle(question, audience="public", public_only=True)
-    next_pending = (discovery.next_plan(question, remaining_ms, bound=False)
+    next_pending = (Discovery._select_next_plan(bundle["plans"], remaining_ms, bound=False)
                     if remaining_ms is not None else None)
+    inbox = Campaigns(ledger).list_agent_inbox(question, public_only=True)
     return {
         "question": question,
-        "authority_boundary": "LEAST_PRIVILEGE_AGENT_PUBLIC_ONLY",
+        "authority_boundary": "TRUSTED_LOCAL_API_ONLY",
         "redacted_private_records": bundle["redacted_private_records"],
         "plans": bundle["plans"],
         "next_affordable_pending_plan": next_pending,
@@ -45,6 +74,7 @@ def research_overview(ledger: Ledger, question: str, *, remaining_ms: int | None
         "superseded_claim_ids": [item["id"] for item in bundle["superseded_claims"]],
         "counterexamples": bundle["counterexamples"],
         "formal_identities": bundle["formal_identities"],
+        "inbox": inbox,
     }
 
 
@@ -52,17 +82,25 @@ def propose_plan(ledger: Ledger, question: str, plan: ResearchPlan, *,
                  validation: ValidationContract | None = None) -> dict[str, Any]:
     if plan.fidelity == "holdout":
         raise RIError("least-privilege Agent cannot create holdout plans directly; request operator review")
-    plan_id = Discovery(ledger).plan(question, plan, validation=validation)
-    return {"id": plan_id, "state": "PENDING_OPERATOR_APPROVAL"}
+    val_payload = None
+    if validation is not None:
+        val_payload = {
+            "metric": validation.metric, "support_at_least": validation.support_at_least,
+            "oppose_at_most": validation.oppose_at_most, "unit": validation.unit,
+            "direction": validation.direction, "aggregation": validation.aggregation,
+        }
+    return Campaigns(ledger).submit_agent_plan(question, {
+        "hypothesis": plan.hypothesis, "task": plan.task, "discriminator": plan.discriminator,
+        "fidelity": plan.fidelity, "expected_information": plan.expected_information,
+        "research_value": plan.research_value, "cost_ms": plan.cost_ms, "validation": val_payload,
+    })
 
 
 def propose_candidate(ledger: Ledger, campaign: str, candidate: bytes, rationale: str, *,
                       expected: str, expected_revision: int | None = None) -> dict[str, Any]:
-    campaigns = Campaigns(ledger)
-    campaigns.public_brief(campaign)
-    trial_id = campaigns.propose(campaign, candidate, rationale, expected=expected,
-                                 expected_revision=expected_revision)
-    return {"id": trial_id, "state": "PENDING_OPERATOR_EXECUTION"}
+    return Campaigns(ledger).submit_agent_candidate(
+        campaign, candidate, rationale, expected=expected, expected_revision=expected_revision,
+    )
 
 
 TOOLS: list[dict[str, Any]] = [
@@ -80,14 +118,14 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "ri_overview",
-        "description": "Inspect public-safe plans, propositions, active/contested claims and counterexamples.",
+        "description": "Inspect public-safe plans, propositions, active/contested claims, counterexamples and inbox.",
         "inputSchema": {"type": "object", "properties": {
             "question": {"type": "string"}, "remaining_ms": {"type": "integer"}},
             "required": ["question"], "additionalProperties": False},
     },
     {
         "name": "ri_propose_plan",
-        "description": "Submit a candidate non-holdout research plan for operator approval.",
+        "description": "Submit a candidate non-holdout research plan into agent_inbox for operator approval.",
         "inputSchema": {"type": "object", "properties": {
             "question": {"type": "string"}, "hypothesis": {"type": "string"},
             "task": {"type": "string"}, "discriminator": {"type": "string"},
@@ -99,7 +137,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "ri_propose_candidate",
-        "description": "Submit a JSON candidate configuration against a PUBLIC non-holdout campaign.",
+        "description": "Atomically submit a JSON candidate configuration into agent_inbox for a PUBLIC campaign.",
         "inputSchema": {"type": "object", "properties": {
             "campaign": {"type": "string"}, "candidate": {"type": "object"},
             "rationale": {"type": "string"}, "expected": {"type": "string"},
@@ -118,36 +156,61 @@ def _call_tool(ledger: Ledger, params: object) -> dict[str, Any]:
         return {"content": [{"type": "text", "text": "tool arguments must be an object"}], "isError": True}
     try:
         if name == "ri_brief":
-            result: Any = public_brief(ledger, str(args["campaign"]))
+            _check_keys(args, {"campaign"}, set())
+            result: Any = public_brief(ledger, _strict_str(args["campaign"], "campaign"))
         elif name == "ri_feedback":
-            result = public_feedback(ledger, str(args["run"]))
+            _check_keys(args, {"run"}, set())
+            result = public_feedback(ledger, _strict_str(args["run"], "run"))
         elif name == "ri_overview":
-            rem = args.get("remaining_ms")
-            result = research_overview(ledger, str(args["question"]),
-                                       remaining_ms=rem if isinstance(rem, int) else None)
+            _check_keys(args, {"question"}, {"remaining_ms"})
+            rem = _strict_int(args["remaining_ms"], "remaining_ms") if "remaining_ms" in args else None
+            result = research_overview(ledger, _strict_str(args["question"], "question"), remaining_ms=rem)
         elif name == "ri_propose_plan":
+            _check_keys(
+                args,
+                {"question", "hypothesis", "task", "discriminator", "fidelity",
+                 "expected_information", "research_value", "cost_ms"},
+                {"validation"},
+            )
             raw_val = args.get("validation")
             val = None
-            if isinstance(raw_val, dict):
+            if raw_val is not None:
+                if not isinstance(raw_val, dict):
+                    raise RIError("validation must be an object")
+                _check_keys(raw_val, {"metric", "support_at_least", "oppose_at_most"},
+                            {"unit", "direction", "aggregation"})
                 val = ValidationContract(
-                    str(raw_val["metric"]), float(raw_val["support_at_least"]), float(raw_val["oppose_at_most"]),
-                    unit=raw_val.get("unit"), direction=raw_val.get("direction"),
-                    aggregation=str(raw_val.get("aggregation", "min_paired_signed_effect")),
+                    _strict_str(raw_val["metric"], "metric"),
+                    _strict_number(raw_val["support_at_least"], "support_at_least"),
+                    _strict_number(raw_val["oppose_at_most"], "oppose_at_most"),
+                    unit=_strict_str(raw_val["unit"], "unit") if "unit" in raw_val else None,
+                    direction=_strict_str(raw_val["direction"], "direction") if "direction" in raw_val else None,
+                    aggregation=(_strict_str(raw_val["aggregation"], "aggregation")
+                                 if "aggregation" in raw_val else "min_paired_signed_effect"),
                 )
             plan = ResearchPlan(
-                str(args["hypothesis"]), str(args["task"]), str(args["discriminator"]),
-                str(args["fidelity"]), float(args["expected_information"]),
-                float(args["research_value"]), int(args["cost_ms"]),
+                _strict_str(args["hypothesis"], "hypothesis"),
+                _strict_str(args["task"], "task"),
+                _strict_str(args["discriminator"], "discriminator"),
+                _strict_str(args["fidelity"], "fidelity"),
+                _strict_number(args["expected_information"], "expected_information"),
+                _strict_number(args["research_value"], "research_value"),
+                _strict_int(args["cost_ms"], "cost_ms"),
             )
-            result = propose_plan(ledger, str(args["question"]), plan, validation=val)
+            result = propose_plan(ledger, _strict_str(args["question"], "question"), plan, validation=val)
         elif name == "ri_propose_candidate":
-            cand = args.get("candidate")
+            _check_keys(args, {"campaign", "candidate", "rationale", "expected"}, {"expected_revision"})
+            cand = args["candidate"]
             if not isinstance(cand, dict):
                 raise RIError("candidate must be a JSON object")
-            rev = args.get("expected_revision")
+            rev = _strict_int(args["expected_revision"], "expected_revision") if "expected_revision" in args else None
             result = propose_candidate(
-                ledger, str(args["campaign"]), canonical(cand).encode(), str(args["rationale"]),
-                expected=str(args["expected"]), expected_revision=rev if isinstance(rev, int) else None,
+                ledger,
+                _strict_str(args["campaign"], "campaign"),
+                canonical(cand).encode(),
+                _strict_str(args["rationale"], "rationale"),
+                expected=_strict_str(args["expected"], "expected"),
+                expected_revision=rev,
             )
         else:
             raise RIError("unknown tool")
@@ -179,7 +242,7 @@ def serve_mcp(ledger_path: Path) -> None:
         if method == "initialize":
             negotiated = True
             response["result"] = {"protocolVersion": PROTOCOL, "capabilities": {"tools": {"listChanged": False}},
-                                  "serverInfo": {"name": SERVER, "version": "0.5"}}
+                                  "serverInfo": {"name": SERVER, "version": "0.5.1"}}
         elif method == "ping":
             response["result"] = {}
         elif ready and method == "tools/list":

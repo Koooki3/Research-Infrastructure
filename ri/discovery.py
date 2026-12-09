@@ -87,16 +87,20 @@ class Discovery:
 
     def records(self, question: str) -> list[dict[str, Any]]:
         with self.ledger.transaction(write=False) as db:
-            entries = []
-            for row in db.execute("SELECT id, kind, payload FROM discovery_records WHERE question=? ORDER BY rowid",
-                                  (question,)):
-                payload = from_json(row["payload"])
-                if identity(["discovery-v1", question, row["kind"], payload]) != row["id"]:
-                    raise RIError("discovery record integrity check failed")
-                if row["kind"] in {"observation", "assessment", "claim", "review"}:
-                    payload.setdefault("qualification", "LEGACY_UNQUALIFIED")
-                entries.append({"id": row["id"], "kind": row["kind"], **payload})
-            return entries
+            return self._records_in_tx(db, question)
+
+    @staticmethod
+    def _records_in_tx(db: sqlite3.Connection, question: str) -> list[dict[str, Any]]:
+        entries = []
+        for row in db.execute("SELECT id, kind, payload FROM discovery_records WHERE question=? ORDER BY rowid",
+                              (question,)):
+            payload = from_json(row["payload"])
+            if identity(["discovery-v1", question, row["kind"], payload]) != row["id"]:
+                raise RIError("discovery record integrity check failed")
+            if row["kind"] in {"observation", "assessment", "claim", "review"}:
+                payload.setdefault("qualification", "LEGACY_UNQUALIFIED")
+            entries.append({"id": row["id"], "kind": row["kind"], **payload})
+        return entries
 
     def literature(self, question: str, record: LiteratureEvidence) -> str:
         url = urlsplit(record.source)
@@ -226,45 +230,52 @@ class Discovery:
             return self._write_record(db, question, "trial_binding", payload, (plan, *assets))
 
     def next_plan(self, question: str, remaining_ms: int, *, bound: bool = False) -> dict[str, Any] | None:
-        ready = [row for row in self.plan_states(question) if row["state"] == ("BOUND" if bound else "PENDING")
+        return self._select_next_plan(self.plan_states(question), remaining_ms, bound=bound)
+
+    @staticmethod
+    def _select_next_plan(states: list[dict[str, Any]], remaining_ms: int, *,
+                          bound: bool = False) -> dict[str, Any] | None:
+        ready = [row for row in states if row["state"] == ("BOUND" if bound else "PENDING")
                  and row["cost_ms"] <= remaining_ms]
         return max(ready, default=None, key=lambda row: (
             row["expected_information"] * row["research_value"] / row["cost_ms"], row["id"]))
 
     def plan_states(self, question: str) -> list[dict[str, Any]]:
-        records = self.records(question)
+        with self.ledger.transaction(write=False) as db:
+            return self._plan_states_in_tx(db, self._records_in_tx(db, question))
+
+    def _plan_states_in_tx(self, db: sqlite3.Connection, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
         completed = {row["plan"]: row for row in records if row["kind"] == "assessment"
                      and (row.get("qualification") in {"PROTOCOL_VERIFIED", "EXECUTION_INVALID"}
                           or not row.get("binding"))}
         bindings = {row["plan"]: row for row in records if row["kind"] == "trial_binding"}
         retired = {row["plan"] for row in records if row["kind"] == "plan_retirement"}
         states = []
-        with self.ledger.transaction(write=False) as db:
-            for plan in (row for row in records if row["kind"] == "plan"):
-                identifier = plan["id"]
-                binding = bindings.get(identifier)
-                current = {**plan, "state": "PENDING"}
-                if identifier in completed:
-                    current.update(state="ASSESSED", assessment=completed[identifier]["id"])
-                elif identifier in retired:
-                    current["state"] = "RETIRED"
-                elif binding is not None:
-                    run = db.execute("""SELECT r.id, r.generation, r.expires, s.disposition,
-                        COALESCE(s.receipt, l.receipt) AS receipt FROM campaign_runs r
-                        LEFT JOIN campaign_settlements s ON s.run=r.id
-                        LEFT JOIN campaign_late_receipts l ON l.run=r.id WHERE r.trial=? AND r.mode='search'
-                        ORDER BY r.generation DESC
-                        LIMIT 1""", (binding["trial"],)).fetchone()
-                    current.update(state="BOUND", trial=binding["trial"])
-                    if run is not None:
-                        state = "AWAITING_ASSESSMENT"
-                        if run["disposition"] is None:
-                            state = "RUNNING" if run["expires"] > self.ledger.clock() else "RECOVERY_REQUIRED"
-                        elif run["disposition"] in {"EXPIRED", "RETRYABLE"}:
-                            state = "RECOVERY_REQUIRED"
-                        current.update(state=state, run=run["id"], run_generation=run["generation"],
-                                       has_receipt=run["receipt"] is not None)
-                states.append(current)
+        for plan in (row for row in records if row["kind"] == "plan"):
+            identifier = plan["id"]
+            binding = bindings.get(identifier)
+            current = {**plan, "state": "PENDING"}
+            if identifier in completed:
+                current.update(state="ASSESSED", assessment=completed[identifier]["id"])
+            elif identifier in retired:
+                current["state"] = "RETIRED"
+            elif binding is not None:
+                run = db.execute("""SELECT r.id, r.generation, r.expires, s.disposition,
+                    COALESCE(s.receipt, l.receipt) AS receipt FROM campaign_runs r
+                    LEFT JOIN campaign_settlements s ON s.run=r.id
+                    LEFT JOIN campaign_late_receipts l ON l.run=r.id WHERE r.trial=? AND r.mode='search'
+                    ORDER BY r.generation DESC
+                    LIMIT 1""", (binding["trial"],)).fetchone()
+                current.update(state="BOUND", trial=binding["trial"])
+                if run is not None:
+                    state = "AWAITING_ASSESSMENT"
+                    if run["disposition"] is None:
+                        state = "RUNNING" if run["expires"] > self.ledger.clock() else "RECOVERY_REQUIRED"
+                    elif run["disposition"] in {"EXPIRED", "RETRYABLE"}:
+                        state = "RECOVERY_REQUIRED"
+                    current.update(state=state, run=run["id"], run_generation=run["generation"],
+                                   has_receipt=run["receipt"] is not None)
+            states.append(current)
         return states
 
     def retire_plan(self, question: str, plan: str, evidence: str, reason: str) -> str:
@@ -405,7 +416,13 @@ class Discovery:
 
     def proposition(self, question: str, spec: EmpiricalProposition,
                     supports: list[str], opposes: list[str]) -> str:
-        """Mechanically verify a bounded structured empirical proposition against frozen evidence."""
+        """Mechanically verify a bounded structured empirical proposition against frozen evidence.
+
+        Separates mechanically verified facts (verified_facts + canonical_proposition_digest)
+        from unverified interpretive tags (scope_bounds, excluded_conditions). Any recorded
+        opposition on the same hypothesis marks the proposition CONTESTED rather than
+        PROTOCOL_SUPPORTED.
+        """
         if not supports or set(supports) & set(opposes):
             raise RIError("proposition requires non-overlapping evidence references and positive support")
         self._hypothesis(question, spec.hypothesis)
@@ -428,7 +445,6 @@ class Discovery:
         records = self.records(question)
         by_id = {row["id"]: row for row in records}
         support_records = []
-        oppose_records = []
         for identifier in sorted(set(supports)):
             rec = self._find(question, identifier, "assessment")
             if rec["verdict"] != "SUPPORTS" or rec["qualification"] != "PROTOCOL_VERIFIED":
@@ -442,12 +458,12 @@ class Discovery:
                 raise RIError("proposition oppositions must be PROTOCOL_VERIFIED opposing assessments")
             if rec["hypothesis"] != spec.hypothesis:
                 raise RIError("proposition opposition does not match its hypothesis")
-            oppose_records.append(rec)
         expected_metric = {"name": required(spec.metric), "unit": required(spec.unit),
                            "direction": spec.direction, "aggregation": spec.aggregation}
         observed_population: set[str] = set()
+        population_manifests: list[dict[str, Any]] = []
         min_support_threshold: float | None = None
-        sealed_holdout_verified = False
+        holdout_attestation = "NONE"
         reproduction = []
         with self.ledger.transaction(write=False) as db:
             for rec in support_records:
@@ -460,16 +476,28 @@ class Discovery:
                 if (binding["inputs"]["baseline"] != spec.baseline
                         or binding["inputs"]["candidate"] != spec.candidate):
                     raise RIError("proposition baseline or candidate does not match the bound trial")
-                pop_key = binding.get("split_id") or binding["inputs"]["dataset"]
-                observed_population.add(str(pop_key))
+                pop_key = str(binding.get("split_id") or binding["inputs"]["dataset"])
+                observed_population.add(pop_key)
+                population_manifests.append({
+                    "population_id": pop_key,
+                    "dataset": binding["inputs"]["dataset"],
+                    "seeds": sorted(int(s) for s in binding.get("seeds", [])),
+                    "split_id": binding.get("split_id"),
+                    "purpose": binding.get("purpose"),
+                })
                 rule_threshold = float(binding["validation"]["support_at_least"])
                 min_support_threshold = (rule_threshold if min_support_threshold is None
                                          else min(min_support_threshold, rule_threshold))
                 if binding.get("purpose") == DataPurpose.FINAL_HOLDOUT and binding.get("split_id"):
                     split_row = db.execute("SELECT sealed FROM frozen_splits WHERE id=?",
                                            (binding["split_id"],)).fetchone()
+                    exposure = Campaigns._split_exposure_mode(db, binding["split_id"])
                     if split_row is not None and int(split_row["sealed"]) == 1:
-                        sealed_holdout_verified = True
+                        if exposure == "OPEN_REPLAY":
+                            if holdout_attestation == "NONE":
+                                holdout_attestation = "OPEN_REPLAY_CONSUMED"
+                        else:
+                            holdout_attestation = "OPERATOR_DECLARED_SEALED_CONSUMED"
                 for obs_id in rec["evidence"]:
                     obs = by_id[obs_id]
                     if obs.get("qualification") == "RECEIPT_VERIFIED":
@@ -478,20 +506,68 @@ class Discovery:
             raise RIError("proposition population does not match the evaluated splits or datasets")
         if min_support_threshold is None or threshold > min_support_threshold:
             raise RIError("proposition threshold exceeds the frozen supporting contract")
+        population_manifests.sort(key=lambda item: (item["population_id"], item["seeds"]))
+        all_oppositions = self._unaddressed_oppositions(records, spec.hypothesis, set())
         unaddressed = self._unaddressed_oppositions(records, spec.hypothesis, set(opposes))
-        qualification = "CONTESTED" if unaddressed else "PROTOCOL_SUPPORTED"
-        payload = {
+        # Listing an opposition acknowledges it; it does not mechanically resolve a contradiction (F63).
+        has_opposition = bool(opposes) or bool(all_oppositions)
+        qualification = "CONTESTED" if has_opposition else "PROTOCOL_SUPPORTED"
+        verified_facts = {
             "hypothesis": spec.hypothesis, "metric": expected_metric["name"], "unit": expected_metric["unit"],
             "direction": spec.direction, "aggregation": spec.aggregation, "quantifier": spec.quantifier,
             "baseline": spec.baseline, "candidate": spec.candidate,
-            "population": list(declared_population), "threshold": threshold,
-            "scope_bounds": list(scope_bounds), "excluded_conditions": list(excluded),
-            "supports": sorted(set(supports)), "opposes": sorted(set(opposes)),
+            "evaluated_population": population_manifests, "threshold": threshold,
+            "supports": sorted(set(supports)),
+        }
+        canonical_digest = identity(["empirical-proposition-facts-v2", verified_facts])
+        payload = {
+            **verified_facts,
+            "canonical_proposition_digest": canonical_digest,
+            "population": list(declared_population),
+            "scope_bounds": list(scope_bounds),
+            "excluded_conditions": list(excluded),
+            "interpretive_scope_tags": list(scope_bounds),
+            "interpretive_exclusions": list(excluded),
+            "scope_tags_verified": False,
+            "opposes": sorted(set(opposes)),
+            "acknowledged_oppositions": sorted(set(opposes)),
             "unaddressed_oppositions": unaddressed,
-            "sealed_holdout_verified": sealed_holdout_verified,
-            "reproduction": reproduction, "qualification": qualification,
+            "holdout_attestation": holdout_attestation,
+            "sealed_holdout_verified": holdout_attestation == "OPERATOR_DECLARED_SEALED_CONSUMED",
+            "reproduction": reproduction,
+            "qualification": qualification,
         }
         return self._add(question, "proposition", payload, (*supports, *opposes))
+
+    def proposition_states(self, question: str) -> dict[str, dict[str, Any]]:
+        """Dynamically evaluate current validity of every proposition against all oppositions."""
+        with self.ledger.transaction(write=False) as db:
+            return self._proposition_states_from_records(self._records_in_tx(db, question))
+
+    @staticmethod
+    def _proposition_states_from_records(records: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        states: dict[str, dict[str, Any]] = {}
+        for prop in (r for r in records if r["kind"] == "proposition"):
+            pid = prop["id"]
+            hyp = prop["hypothesis"]
+            all_opps = Discovery._unaddressed_oppositions(records, hyp, set())
+            ack = set(prop.get("opposes", []))
+            new_opps = sorted(set(all_opps) - ack)
+            if all_opps or ack:
+                current_status = "CONTESTED"
+            else:
+                current_status = str(prop["qualification"])
+            states[pid] = {
+                "id": pid,
+                "initial_qualification": prop["qualification"],
+                "current_status": current_status,
+                "acknowledged_oppositions": sorted(ack),
+                "new_oppositions_since_creation": new_opps,
+                "stale_due_to_new_oppositions": bool(new_opps),
+                "holdout_attestation": prop.get("holdout_attestation", "NONE"),
+                "scope_tags_verified": bool(prop.get("scope_tags_verified", False)),
+            }
+        return states
 
     def claim(self, question: str, author: str, statement: str, scope: str,
               supports: list[str], opposes: list[str], *, assumptions: tuple[str, ...] = (),
@@ -520,13 +596,13 @@ class Discovery:
                     or set(prop_record["supports"]) != set(supports)
                     or not set(prop_record["opposes"]).issubset(set(opposes))):
                 raise RIError("claim evidence does not match the linked empirical proposition")
-            prop_qualification = "CONTESTED" if unaddressed else str(prop_record["qualification"])
+            prop_qualification = "CONTESTED" if (unaddressed or opposes) else str(prop_record["qualification"])
             dependencies.append(proposition)
             qualification = ("BOUND_INTERPRETATION"
                              if prop_qualification == "PROTOCOL_SUPPORTED" and not unaddressed
                              else "CONTESTED_INTERPRETATION")
         elif qualified_assessments:
-            qualification = "CONTESTED_INTERPRETATION" if unaddressed else "PROSE_UNBOUND"
+            qualification = "CONTESTED_INTERPRETATION" if (unaddressed or opposes) else "PROSE_UNBOUND"
         else:
             qualification = "PROVISIONAL"
         reproduction = []
@@ -560,36 +636,83 @@ class Discovery:
     def review_packet(self, question: str, claim: str, material: dict[str, Any], *,
                       require_complete: bool = True,
                       material_artifacts: tuple[str, ...] = ()) -> tuple[str, dict[str, Any]]:
+        if not isinstance(material, dict):
+            raise RIError("review material must be a JSON object")
         source = self._find(question, claim, "claim")
-        state = self.claim_states(question)[claim]
         records = self.records(question)
+        by_id = {r["id"]: r for r in records}
+        state = self._claim_states_from_records(records)[claim]
         counterexamples = [r for r in records if r["kind"] == "counterexample"
                            and r["id"] in state["unresolved_counterexamples"]]
-        serialized_material = canonical(material)
-        covered_opps = {ce["assessment"] for ce in counterexamples
-                        if ce["id"] in serialized_material or ce["assessment"] in serialized_material}
-        missing_ce = [ce["id"] for ce in counterexamples
-                      if ce["id"] not in serialized_material and ce["assessment"] not in serialized_material]
+        # Structured inclusion check (F66): reject opaque substring tricks in free-text notes!
+        declared_ce_ids: set[str] = set()
+        raw_ces = material.get("counterexamples")
+        if isinstance(raw_ces, list):
+            for entry in raw_ces:
+                if isinstance(entry, str):
+                    declared_ce_ids.add(entry)
+                elif isinstance(entry, dict) and isinstance(entry.get("id"), str):
+                    declared_ce_ids.add(entry["id"])
+        declared_opp_ids: set[str] = set()
+        raw_opps = material.get("oppositions")
+        if isinstance(raw_opps, list):
+            for entry in raw_opps:
+                if isinstance(entry, str):
+                    declared_opp_ids.add(entry)
+                elif isinstance(entry, dict) and isinstance(entry.get("id"), str):
+                    declared_opp_ids.add(entry["id"])
+        covered_opps = {ce["assessment"] for ce in counterexamples if ce["id"] in declared_ce_ids}
+        missing_ce = [ce["id"] for ce in counterexamples if ce["id"] not in declared_ce_ids]
         missing_opp = [opp for opp in state["unaddressed_oppositions"]
-                       if opp not in serialized_material and opp not in covered_opps]
+                       if opp not in declared_opp_ids and opp not in covered_opps]
         missing = sorted(set(missing_ce + missing_opp))
         if require_complete and missing:
             raise RIError("review packet omits recorded counterexamples or unaddressed oppositions")
         material_complete = not missing
-        ledger_evidence = {
+        # Auto-assemble reviewer-readable evidence dossier so a tool-less reviewer sees real numbers & conditions
+        evidence_dossier = {
             "claim_status": state["status"],
-            "proposition": source.get("proposition"),
-            "proposition_qualification": source.get("proposition_qualification"),
-            "supports": source["supports"],
-            "opposes": source["opposes"],
+            "proposition": by_id.get(source["proposition"]) if source.get("proposition") else None,
+            "supporting_assessments": [
+                {
+                    "id": aid, "verdict": by_id[aid]["verdict"], "analysis": by_id[aid]["analysis"],
+                    "qualification": by_id[aid]["qualification"],
+                    "observations": [
+                        {k: by_id[oid].get(k) for k in ("id", "signed_effect", "metric_contract",
+                                                        "disposition", "sample_count", "provenance")}
+                        for oid in by_id[aid]["evidence"] if oid in by_id
+                    ],
+                }
+                for aid in source["supports"] if aid in by_id
+            ],
+            "opposing_assessments": [
+                {
+                    "id": aid, "verdict": by_id[aid]["verdict"], "analysis": by_id[aid]["analysis"],
+                    "qualification": by_id[aid]["qualification"],
+                    "observations": [
+                        {k: by_id[oid].get(k) for k in ("id", "signed_effect", "metric_contract",
+                                                        "disposition", "sample_count", "provenance")}
+                        for oid in by_id[aid]["evidence"] if oid in by_id
+                    ],
+                }
+                for aid in sorted(set(source["opposes"]) | set(state["unaddressed_oppositions"])) if aid in by_id
+            ],
+            "recorded_counterexamples": [
+                {"id": ce["id"], "scope": ce["scope"], "condition": ce.get("condition"),
+                 "assessment": ce["assessment"],
+                 "assessment_analysis": by_id.get(ce["assessment"], {}).get("analysis")}
+                for ce in counterexamples
+            ],
             "unresolved_counterexamples": state["unresolved_counterexamples"],
             "unaddressed_oppositions": state["unaddressed_oppositions"],
         }
         packet = {
             "nonce": secrets.token_hex(24), "statement": source["statement"], "scope": source["scope"],
-            "assumptions": source.get("assumptions", []), "ledger_evidence": ledger_evidence,
-            "material": material,
+            "assumptions": source.get("assumptions", []), "evidence_dossier": evidence_dossier,
+            "material": material, "material_complete": material_complete,
         }
+        snapshot_count = len(records)
+        snapshot_latest = records[-1]["id"] if records else None
         with self.ledger.transaction() as db:
             packet_artifact = self._private_asset(db, canonical(packet).encode())
             deps = (claim, packet_artifact, *source["supports"], *source["opposes"],
@@ -598,6 +721,7 @@ class Discovery:
                 "claim": claim, "packet_sha256": identity(packet), "packet_artifact": packet_artifact,
                 "nonce": packet["nonce"], "material_complete": material_complete,
                 "missing_counterexamples": missing,
+                "snapshot_record_count": snapshot_count, "snapshot_latest_record_id": snapshot_latest,
             }, deps)
         return request, packet
 
@@ -639,6 +763,9 @@ class Discovery:
         qualification = ("OPERATOR_TRACE_CHECKED"
                          if trace_origin == "OPERATOR_CAPTURED_CLI" and author_session_known and material_complete
                          else "TRACE_STRUCTURE_ONLY")
+        origin_attestation = ("OPERATOR_DECLARATION_NOT_CRYPTOGRAPHIC_PROOF"
+                              if trace_origin == "OPERATOR_CAPTURED_CLI"
+                              else "EXTERNAL_UNVERIFIED_IMPORT")
         with self.ledger.transaction() as db:
             if db.execute("""SELECT 1 FROM discovery_records WHERE kind='verified_review'
                 AND (json_extract(payload,'$.packet')=? OR json_extract(payload,'$.session')=?)""",
@@ -649,8 +776,10 @@ class Discovery:
                 "claim": pending["claim"], "packet": request,
                 "packet_artifact": pending.get("packet_artifact"),
                 "input_sha256": pending["packet_sha256"],
+                "snapshot_record_count": pending.get("snapshot_record_count"),
                 "session": session, "trace": artifact,
                 "trace_origin": trace_origin,
+                "origin_attestation": origin_attestation,
                 "model": None if model is None else required(model),
                 "trust_boundary": required(trust_boundary),
                 "author_session_known": author_session_known,
@@ -662,6 +791,23 @@ class Discovery:
             deps = (request, artifact, *(
                 (pending["packet_artifact"],) if pending.get("packet_artifact") else ()))
             return self._write_record(db, question, "verified_review", payload, deps)
+
+    def review_freshness(self, question: str, review_id: str) -> dict[str, Any]:
+        """Check whether new counterexamples or oppositions arrived after a review packet snapshot."""
+        records = self.records(question)
+        review = next((r for r in records if r["id"] == review_id and r["kind"] == "verified_review"), None)
+        if review is None:
+            raise RIError("unknown verified_review for this research question")
+        snap_count = review.get("snapshot_record_count")
+        later = records[snap_count:] if isinstance(snap_count, int) else []
+        new_evidence = [r["id"] for r in later if r["kind"] in {"counterexample", "claim_revision"}
+                        or (r["kind"] == "assessment" and r.get("verdict") == "OPPOSES")]
+        return {
+            "review": review_id, "claim": review["claim"],
+            "snapshot_record_count": snap_count,
+            "freshness": "STALE_NEW_EVIDENCE" if new_evidence else "CURRENT",
+            "new_evidence_since_snapshot": new_evidence,
+        }
 
     def counterexample(self, question: str, claim: str, assessment: str, scope: str, *,
                        condition: str | None = None) -> str:
@@ -682,6 +828,10 @@ class Discovery:
                      resolved_counterexamples: tuple[str, ...] | None = None) -> str:
         before = self._find(question, original, "claim")
         after = self._find(question, revised, "claim")
+        records = self.records(question)
+        states = self._claim_states_from_records(records)
+        if states[original]["status"] == "SUPERSEDED":
+            raise RIError("original claim is already superseded; revise the current head claim instead")
         resolved_ids = tuple(sorted(set(resolved_counterexamples or (counterexample,))))
         if counterexample not in resolved_ids:
             resolved_ids = tuple(sorted({*resolved_ids, counterexample}))
@@ -689,8 +839,11 @@ class Discovery:
         if (before["scope"].strip().lower() == after["scope"].strip().lower()
                 or before["author"] != after["author"]):
             raise RIError("claim revision must meaningfully change scope under the same author")
+        open_on_original = set(states[original]["unresolved_counterexamples"])
         for case in cases:
-            if case["claim"] != original or case["assessment"] not in after["opposes"]:
+            if (case["claim"] != original and case["id"] not in open_on_original) or (
+                case["assessment"] not in after["opposes"]
+            ):
                 raise RIError("claim revision must change scope and account for its counterexample")
         if before.get("proposition"):
             if not after.get("proposition"):
@@ -701,27 +854,30 @@ class Discovery:
                         or set(after_prop["scope_bounds"]) < set(before_prop["scope_bounds"]))
             if not narrowed:
                 raise RIError("revised proposition must narrow scope bounds or add excluded conditions")
-        records = self.records(question)
         order = [record["id"] for record in records if record["kind"] == "claim"]
         if order.index(revised) <= order.index(original):
             raise RIError("claim revision must reference a newer claim")
-        state_before = self.claim_states(question)[original]
-        remaining = sorted(set(state_before["unresolved_counterexamples"]) - set(resolved_ids))
+        remaining = sorted(open_on_original - set(resolved_ids))
         return self._add(question, "claim_revision", {
             "original": original, "revised": revised,
             "counterexample": counterexample,
             "resolved_counterexamples": list(resolved_ids),
             "remaining_counterexamples": remaining,
+            "exclusion_verification": "INTERPRETIVE_UNVERIFIED_REQUIRES_REVIEW",
             "resolution": required(resolution),
         }, (original, revised, *resolved_ids))
 
     def claim_states(self, question: str) -> dict[str, dict[str, Any]]:
         """Derive authoritative ACTIVE / CONTESTED / SUPERSEDED lifecycle state for every claim."""
-        records = self.records(question)
+        with self.ledger.transaction(write=False) as db:
+            return self._claim_states_from_records(self._records_in_tx(db, question))
+
+    @staticmethod
+    def _claim_states_from_records(records: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         claims = [r for r in records if r["kind"] == "claim"]
         revisions = [r for r in records if r["kind"] == "claim_revision"]
         counterexamples = [r for r in records if r["kind"] == "counterexample"]
-        superseded_by: dict[str, str] = {}
+        superseded_by: dict[str, list[str]] = {c["id"]: [] for c in claims}
         inherited_unresolved: dict[str, set[str]] = {c["id"]: set() for c in claims}
         direct_ce: dict[str, set[str]] = {c["id"]: set() for c in claims}
         for ce in counterexamples:
@@ -730,7 +886,8 @@ class Discovery:
         resolved_by_rev: dict[str, set[str]] = {c["id"]: set() for c in claims}
         for rev in revisions:
             orig, new = rev["original"], rev["revised"]
-            superseded_by[orig] = new
+            if orig in superseded_by and new not in superseded_by[orig]:
+                superseded_by[orig].append(new)
             resolved = set(rev.get("resolved_counterexamples") or [rev["counterexample"]])
             resolved_by_rev[orig].update(resolved)
             still_open = (direct_ce.get(orig, set()) | inherited_unresolved.get(orig, set())) - resolved
@@ -742,17 +899,20 @@ class Discovery:
             assessments = [r for r in records if r["kind"] == "assessment"
                            and r["id"] in (*claim["supports"], *claim["opposes"])]
             hypotheses = {r["hypothesis"] for r in assessments}
-            unaddressed = (self._unaddressed_oppositions(records, next(iter(hypotheses)), set(claim["opposes"]))
+            unaddressed = (Discovery._unaddressed_oppositions(records, next(iter(hypotheses)), set(claim["opposes"]))
                            if len(hypotheses) == 1 else [])
             unresolved = sorted((direct_ce[cid] | inherited_unresolved[cid]) - resolved_by_rev[cid])
-            if cid in superseded_by:
+            supers = superseded_by[cid]
+            if supers:
                 status = "SUPERSEDED"
             elif unresolved or unaddressed:
                 status = "CONTESTED"
             else:
                 status = "ACTIVE"
             states[cid] = {
-                "id": cid, "status": status, "superseded_by": superseded_by.get(cid),
+                "id": cid, "status": status,
+                "superseded_by": supers[-1] if supers else None,
+                "superseded_by_all": supers,
                 "unresolved_counterexamples": unresolved,
                 "unaddressed_oppositions": unaddressed,
                 "qualification": claim["qualification"],
@@ -762,53 +922,164 @@ class Discovery:
             }
         return states
 
-    def export_bundle(self, question: str, *, audience: str = "operator",
-                      public_only: bool = False) -> dict[str, Any]:
-        """Export an audience-checked research summary that never presents superseded claims as active."""
-        if audience not in {"operator", "public"}:
-            raise RIError("audience must be operator or public")
-        records = self.records(question)
-        states = self.claim_states(question)
-        redacted = 0
-        if audience == "public":
-            with self.ledger.transaction(write=False) as db:
-                filtered = []
-                for rec in records:
-                    if rec["kind"] in {"source_snapshot", "review_packet", "verified_review"}:
-                        if public_only:
-                            redacted += 1
-                            continue
-                        raise RIError("public export blocked by private source or review trace records")
-                    rank = Campaigns._artifact_rank(db, rec["id"])
-                    if rank is not None and rank > 0:
-                        if public_only:
-                            redacted += 1
-                            continue
-                        raise RIError("public export blocked by non-public or holdout dependencies")
-                    filtered.append(rec)
-                records = filtered
-        claims_by_id = {r["id"]: r for r in records if r["kind"] == "claim"}
-        active, contested, superseded = [], [], []
-        for cid, st in states.items():
-            if cid not in claims_by_id:
+    def _public_projection_in_tx(self, db: sqlite3.Connection, question: str, *,
+                                 public_only: bool) -> dict[str, Any]:
+        """Single read-snapshot public projection (F60): zero leakage of private/holdout plans or canaries."""
+        if not Campaigns._is_question_public(db, question):
+            raise RIError("question is not approved for public export")
+        all_records = self._records_in_tx(db, question)
+        full_claim_states = self._claim_states_from_records(all_records)
+        full_prop_states = self._proposition_states_from_records(all_records)
+        # Identify plans tied to holdout or non-PUBLIC campaigns
+        bindings_by_plan = {r["plan"]: r for r in all_records if r["kind"] == "trial_binding"}
+        excluded_ids: set[str] = set()
+        for rec in all_records:
+            rid, kind = rec["id"], rec["kind"]
+            if kind in {"source_snapshot", "review_packet", "verified_review"}:
+                excluded_ids.add(rid)
                 continue
-            item = {**claims_by_id[cid], "lifecycle": st}
-            if st["status"] == "ACTIVE":
+            rank = Campaigns._artifact_rank(db, rid)
+            if rank is not None and rank > 0:
+                excluded_ids.add(rid)
+                continue
+            if kind == "plan":
+                if rec.get("fidelity") == "holdout":
+                    excluded_ids.add(rid)
+                    continue
+                b = bindings_by_plan.get(rid)
+                if b is not None:
+                    c_row = db.execute("SELECT * FROM campaigns WHERE id=?", (b["campaign"],)).fetchone()
+                    if (c_row is None
+                            or Campaigns._data_purpose(db, b["campaign"]) == DataPurpose.FINAL_HOLDOUT
+                            or Campaigns._sensitivity(db, c_row) > 0):
+                        excluded_ids.add(rid)
+                        continue
+            if kind == "trial_binding":
+                c_row = db.execute("SELECT * FROM campaigns WHERE id=?", (rec["campaign"],)).fetchone()
+                if (c_row is None
+                        or Campaigns._data_purpose(db, rec["campaign"]) == DataPurpose.FINAL_HOLDOUT
+                        or Campaigns._sensitivity(db, c_row) > 0):
+                    excluded_ids.add(rid)
+                    continue
+        # Transitive closure: exclude any record referencing an excluded plan/binding/record
+        changed = True
+        while changed:
+            changed = False
+            for rec in all_records:
+                rid = rec["id"]
+                if rid in excluded_ids:
+                    continue
+                refs: list[str] = []
+                for field in ("plan", "binding", "snapshot", "source_check", "claim", "assessment",
+                              "original", "revised", "counterexample", "proposition"):
+                    val = rec.get(field)
+                    if isinstance(val, str):
+                        refs.append(val)
+                for field in ("evidence", "supports", "opposes"):
+                    vals = rec.get(field)
+                    if isinstance(vals, list):
+                        refs.extend(v for v in vals if isinstance(v, str))
+                if any(ref in excluded_ids for ref in refs):
+                    excluded_ids.add(rid)
+                    changed = True
+        if excluded_ids and not public_only:
+            raise RIError("public export blocked by non-public or holdout dependencies")
+        visible = [r for r in all_records if r["id"] not in excluded_ids]
+        visible_ids = {r["id"] for r in visible}
+        plans = self._plan_states_in_tx(db, visible)
+        # Project claim states without leaking excluded IDs while preserving honest CONTESTED flag!
+        active, contested, superseded = [], [], []
+        for claim in (r for r in visible if r["kind"] == "claim"):
+            cid = claim["id"]
+            full_st = full_claim_states[cid]
+            pub_unresolved = [x for x in full_st["unresolved_counterexamples"] if x in visible_ids]
+            pub_unaddr = [x for x in full_st["unaddressed_oppositions"] if x in visible_ids]
+            has_redacted = (len(pub_unresolved) < len(full_st["unresolved_counterexamples"])
+                            or len(pub_unaddr) < len(full_st["unaddressed_oppositions"]))
+            sup_by = full_st["superseded_by"] if full_st["superseded_by"] in visible_ids else None
+            redacted_superseded = full_st["status"] == "SUPERSEDED" and sup_by is None
+            proj_st = {
+                "id": cid, "status": full_st["status"],
+                "superseded_by": sup_by,
+                "redacted_superseding_claim": redacted_superseded,
+                "unresolved_counterexamples": pub_unresolved,
+                "unaddressed_oppositions": pub_unaddr,
+                "has_redacted_contestation": has_redacted,
+                "qualification": claim["qualification"],
+                "proposition": claim.get("proposition") if claim.get("proposition") in visible_ids else None,
+                "proposition_qualification": claim.get("proposition_qualification"),
+                "narrative_qualification": claim.get("narrative_qualification", "UNREVIEWED_PROSE"),
+            }
+            item = {**claim, "lifecycle": proj_st}
+            if proj_st["status"] == "ACTIVE":
                 active.append(item)
-            elif st["status"] == "CONTESTED":
+            elif proj_st["status"] == "CONTESTED":
                 contested.append(item)
             else:
                 superseded.append(item)
+        propositions = []
+        for prop in (r for r in visible if r["kind"] == "proposition"):
+            pst = full_prop_states[prop["id"]]
+            pub_new = [x for x in pst["new_oppositions_since_creation"] if x in visible_ids]
+            propositions.append({
+                **prop,
+                "current_state": {
+                    "current_status": pst["current_status"],
+                    "initial_qualification": pst["initial_qualification"],
+                    "stale_due_to_new_oppositions": pst["stale_due_to_new_oppositions"],
+                    "new_oppositions_since_creation": pub_new,
+                    "has_redacted_opposition": len(pub_new) < len(pst["new_oppositions_since_creation"]),
+                    "holdout_attestation": pst["holdout_attestation"],
+                    "scope_tags_verified": pst["scope_tags_verified"],
+                },
+            })
         return {
-            "question": question, "audience": audience,
-            "redacted_private_records": redacted,
-            "propositions": [r for r in records if r["kind"] == "proposition"],
+            "question": question, "audience": "public",
+            "redacted_private_records": len(excluded_ids),
+            "records": visible,
+            "propositions": propositions,
             "active_claims": active, "contested_claims": contested, "superseded_claims": superseded,
-            "counterexamples": [r for r in records if r["kind"] == "counterexample"],
-            "formal_identities": [r for r in records if r["kind"] == "formal_identity"],
-            "literature": [r for r in records if r["kind"] == "literature"],
-            "plans": self.plan_states(question),
+            "counterexamples": [r for r in visible if r["kind"] == "counterexample"],
+            "formal_identities": [r for r in visible if r["kind"] == "formal_identity"],
+            "literature": [r for r in visible if r["kind"] == "literature"],
+            "plans": plans,
         }
+
+    def export_bundle(self, question: str, *, audience: str = "operator",
+                      public_only: bool = False) -> dict[str, Any]:
+        """Export an audience-checked research summary from one consistent read transaction."""
+        if audience not in {"operator", "public"}:
+            raise RIError("audience must be operator or public")
+        with self.ledger.transaction(write=False) as db:
+            if audience == "public":
+                proj = self._public_projection_in_tx(db, question, public_only=public_only)
+                proj.pop("records", None)
+                return proj
+            records = self._records_in_tx(db, question)
+            states = self._claim_states_from_records(records)
+            prop_states = self._proposition_states_from_records(records)
+            claims_by_id = {r["id"]: r for r in records if r["kind"] == "claim"}
+            active, contested, superseded = [], [], []
+            for cid, st in states.items():
+                item = {**claims_by_id[cid], "lifecycle": st}
+                if st["status"] == "ACTIVE":
+                    active.append(item)
+                elif st["status"] == "CONTESTED":
+                    contested.append(item)
+                else:
+                    superseded.append(item)
+            propositions = [{**r, "current_state": prop_states[r["id"]]}
+                            for r in records if r["kind"] == "proposition"]
+            return {
+                "question": question, "audience": "operator",
+                "redacted_private_records": 0,
+                "propositions": propositions,
+                "active_claims": active, "contested_claims": contested, "superseded_claims": superseded,
+                "counterexamples": [r for r in records if r["kind"] == "counterexample"],
+                "formal_identities": [r for r in records if r["kind"] == "formal_identity"],
+                "literature": [r for r in records if r["kind"] == "literature"],
+                "plans": self._plan_states_in_tx(db, records),
+            }
 
     @staticmethod
     def _unaddressed_oppositions(records: list[dict[str, Any]], hypothesis: str,

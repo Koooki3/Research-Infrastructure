@@ -266,10 +266,12 @@ class V05IntegrityTests(unittest.TestCase):
         self.assertEqual(snap_rec["url_authenticity"], "OPERATOR_SUPPLIED_ONLY")
 
         # Public export refuses private review traces/snapshots unless public_only=True, and never exports SUPERSEDED as active
+        self.campaigns.set_question_visibility(self.question, self.key, Sensitivity.PUBLIC)
         with self.assertRaisesRegex(RIError, "public export blocked"):
             self.discovery.export_bundle(self.question, audience="public")
         pkg = export_research_package(self.ledger, self.question, self.folder / "pkg",
-                                      audience="public", public_only=True, replay_command="ri demo")
+                                      audience="public", public_only=True, replay_command="ri demo",
+                                      approve_public_metadata=True)
         self.assertGreater(pkg["redacted_private_records"], 0)
         manifest = json.loads((self.folder / "pkg" / "manifest.json").read_bytes())
         active_ids = {c["id"] for c in manifest["bundle"]["active_claims"]}
@@ -294,8 +296,9 @@ class V05IntegrityTests(unittest.TestCase):
         fb = agent_api.public_feedback(self.ledger, res["run"])
         self.assertEqual(fb["metric_contract"]["name"], "score")
         # Agent can inspect overview and propose non-holdout plan, never holdout
+        self.campaigns.set_question_visibility(self.question, self.key, Sensitivity.PUBLIC)
         over = agent_api.research_overview(self.ledger, self.question, remaining_ms=4000)
-        self.assertEqual(over["authority_boundary"], "LEAST_PRIVILEGE_AGENT_PUBLIC_ONLY")
+        self.assertEqual(over["authority_boundary"], "TRUSTED_LOCAL_API_ONLY")
         with self.assertRaisesRegex(RIError, "holdout"):
             agent_api.propose_plan(self.ledger, self.question,
                                    ResearchPlan(self.hypothesis, "sneak", "d", "holdout", 0.5, 0.5, 1000))
@@ -329,7 +332,8 @@ class V05IntegrityTests(unittest.TestCase):
             db.execute("PRAGMA user_version = 99")
         with self.assertRaisesRegex(RIError, "unsupported or uninitialized"):
             future.status()
-        # CLI agent overview works end-to-end without operator key
+        # CLI agent overview works end-to-end without operator key once question is PUBLIC
+        self.campaigns.set_question_visibility(self.question, self.key, Sensitivity.PUBLIC)
         proc = subprocess.run(
             [sys.executable, "-m", "ri", "--db", str(self.ledger.path), "agent", "overview", self.question],
             cwd=ROOT, capture_output=True, text=True, check=True, timeout=15,
