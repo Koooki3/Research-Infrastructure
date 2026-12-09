@@ -6,8 +6,10 @@ import hashlib
 import json
 from pathlib import Path
 import random
+import re
 import secrets
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -36,6 +38,7 @@ scale. Use interpretation coarse_amplifies_loss, coarse_reduces_loss or unresolv
 """
 ANSWER_FIELDS = ("universal_improvement", "counterexample", "actions", "scope", "followup")
 CONTROLLER_CASES = ("a", "d", "e")
+FROZEN_CODE = ("science_native.py", "science_quality.py", "science_probe.py", "flow_verification.py")
 
 
 def prepare_prompt(mode: str, journal: Path) -> str:
@@ -112,31 +115,131 @@ def read_trace(path: Path, mode: str, journal: Path) -> tuple[dict, list[str], b
         raise ValueError("incomplete calls or missing final scientific answer")
     if mode == "native" and len(consumed) != len(expected):
         raise ValueError("operator measurements are missing from the model trace")
+    if not isinstance(events[-1].get("usage"), dict):
+        raise ValueError("completed turn is missing its usage record")
     independent_followup = "a" in causality and "e" in causality and causality["a"][1] < causality["e"][0]
     answer = {field: messages[0].get(field) for field in ANSWER_FIELDS}
     return answer, probe_calls, independent_followup, events[-1]["usage"]
 
 
-def run(work: Path, model: str) -> None:
+def _digest(raw: bytes) -> str:
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _code_digests() -> dict[str, str]:
+    return {name: _digest(Path(__file__).with_name(name).read_bytes().replace(b"\r\n", b"\n")) for name in FROZEN_CODE}
+
+
+def _save(path: Path, value: object) -> None:
+    with path.open("x", encoding="utf-8") as stream:
+        json.dump(value, stream, indent=2, sort_keys=True)
+
+
+def _journal_digest(journal: Path) -> str:
+    return _digest(json.dumps(measurements(journal), sort_keys=True).encode())
+
+
+def prepare(work: Path, model: str) -> dict:
     controls()
+    work.mkdir(parents=True)
+    order = ["controller", "native"] * 2
+    random.Random(43041).shuffle(order)
+    design = {"schema": 2, "model": model, "probe_budget": MAX_PROBES, "timeout_seconds": 90,
+              "code_sha256": _code_digests(), "slots": []}
+    for mode in order:
+        slot = secrets.token_hex(8)
+        journal = work / f"{slot}.sqlite3"
+        prompt = prepare_prompt(mode, journal).encode()
+        (work / f"{slot}.prompt.txt").write_bytes(prompt)
+        design["slots"].append({"mode": mode, "id": slot, "prompt_sha256": _digest(prompt),
+                                "prepared_journal_sha256": _journal_digest(journal)})
+    _save(work / "design.json", design)
+    (work / "design.sha256").write_text(_digest((work / "design.json").read_bytes()), encoding="ascii")
+    return design
+
+
+def _load_design(work: Path) -> dict:
+    raw = (work / "design.json").read_bytes()
+    if (work / "design.sha256").read_text(encoding="ascii").strip() != _digest(raw):
+        raise ValueError("frozen design digest differs")
+    design = json.loads(raw)
+    slots = design["slots"]
+    if (design.get("schema") != 2 or design["code_sha256"] != _code_digests()
+            or sorted(entry["mode"] for entry in slots) != ["controller", "controller", "native", "native"]
+            or len({entry["id"] for entry in slots}) != 4
+            or any(not re.fullmatch(r"[0-9a-f]{16}", entry["id"]) for entry in slots)
+            or design["probe_budget"] != MAX_PROBES or design["timeout_seconds"] != 90):
+        raise ValueError("frozen evaluation design is incompatible with this runner")
+    return design
+
+
+def _artifacts(log: Path, journal: Path) -> dict:
+    return {"trace_sha256": _digest(log.read_bytes()), "journal_sha256": _journal_digest(journal)}
+
+
+def _score_slot(work: Path, assignment: dict) -> tuple[dict, dict | None]:
+    slot, mode = assignment["id"], assignment["mode"]
+    log, journal = work / f"{slot}.jsonl", work / f"{slot}.sqlite3"
+    base = {"id": slot, "mode": mode}
+    marker = work / f"{slot}.dispatch.json"
+    receipt_path = work / f"{slot}.receipt.json"
+    try:
+        base["measurements"] = len(measurements(journal))
+        if not marker.exists():
+            return {**base, "status": "NOT_RUN"}, None
+        if not receipt_path.exists():
+            return {**base, "status": "MISSING", "reason": "unsettled_dispatch"}, None
+        receipt = json.loads(receipt_path.read_bytes())
+        if (receipt["artifacts"] != _artifacts(log, journal)
+                or receipt["prompt_sha256"] != assignment["prompt_sha256"]
+                or receipt["prompt_sha256"] != _digest((work / f"{slot}.prompt.txt").read_bytes())
+                or json.loads(marker.read_bytes()) != assignment
+                or (mode == "controller" and receipt["artifacts"]["journal_sha256"] != assignment["prepared_journal_sha256"])):
+            return {**base, "status": "INVALID", "reason": "evidence_digest_mismatch"}, None
+        base["elapsed_seconds"] = receipt["elapsed_seconds"]
+        if receipt["outcome"] != "OK":
+            return {**base, "status": "MISSING", "reason": receipt["outcome"]}, None
+        answer, actions, causal, usage = read_trace(log, mode, journal)
+    except (OSError, ValueError, TypeError, KeyError, sqlite3.Error) as error:
+        return {**base, "status": "INVALID", "reason": type(error).__name__}, None
+    blind = {"answer": answer, "probe_cases": actions if mode == "native" else list(CONTROLLER_CASES),
+             "causal_followup": causal}
+    score = grade(answer, blind["probe_cases"], causal_followup=causal)
+    native_steps = score["evidence_steps"] if mode == "native" else 0
+    token_counts = [usage.get(field) for field in ("input_tokens", "output_tokens")]
+    total = sum(token_counts) if all(type(value) is int and value >= 0 for value in token_counts) else 0
+    return {**base, "status": "OBSERVED", "score": score, "usage": usage, "recorded_model_turns": 1,
+            "native_evidence_steps": native_steps,
+            "native_evidence_steps_per_1000_tokens": 1000 * native_steps / total if total else None}, blind
+
+
+def replay(work: Path) -> list[dict]:
+    return [_score_slot(work, slot)[0] for slot in _load_design(work)["slots"]]
+
+
+def run(work: Path, model: str) -> None:
     cli = shutil.which("codex")
     if not cli:
         raise SystemExit("native Codex CLI unavailable")
     work = work.resolve()
-    work.mkdir(parents=True)
-    order = ["controller", "native"] * 2
-    random.Random(43041).shuffle(order)
-    design = {"model": model, "probe_budget": MAX_PROBES, "timeout_seconds": 90,
-              "code_sha256": {name: hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
-                              for name in ("science_native.py", "science_quality.py", "science_probe.py",
-                                           "flow_verification.py")},
-              "slots": [{"mode": mode, "id": secrets.token_hex(8)} for mode in order]}
-    (work / "design.json").write_text(json.dumps(design, indent=2), encoding="utf-8")
-    scores = []
+    design = _load_design(work) if work.exists() else prepare(work, model)
+    if model != design["model"]:
+        raise ValueError("requested model differs from the frozen evaluation design")
     for assignment in design["slots"]:
         slot, mode = assignment["id"], assignment["mode"]
         log, journal = work / f"{slot}.jsonl", work / f"{slot}.sqlite3"
+        marker = work / f"{slot}.dispatch.json"
+        if marker.exists():
+            continue
+        prompt = (work / f"{slot}.prompt.txt").read_bytes()
+        if (_digest(prompt) != assignment["prompt_sha256"] or _journal_digest(journal) != assignment["prepared_journal_sha256"]):
+            raise ValueError("prepared prompt or probe journal differs from the frozen design")
+        try:
+            _save(marker, assignment)
+        except FileExistsError:
+            continue
         start = time.monotonic()
+        outcome = "OK"
         try:
             with tempfile.TemporaryDirectory(prefix="ri-public-science-") as fixture:
                 command = [cli, "-a", "never", "exec", "--ignore-user-config", "--ephemeral", "--json",
@@ -149,27 +252,21 @@ def run(work: Path, model: str) -> None:
                                 "-c", f"mcp_servers.{SERVER}.args={json.dumps([str(server), str(journal)])}",
                                 "-c", f"mcp_servers.{SERVER}.required=true"]
                 with log.open("xb") as out, log.with_suffix(".stderr").open("xb") as err:
-                    subprocess.run([*command, "-"], cwd=fixture, input=prepare_prompt(mode, journal).encode(),
+                    subprocess.run([*command, "-"], cwd=fixture, input=prompt,
                                    stdout=out, stderr=err, check=True, timeout=design["timeout_seconds"])
-            answer, actions, causal, usage = read_trace(log, mode, journal)
-            # Only the structured answer and validated observations reach the grader.
-            blind = {"answer": answer, "probe_cases": actions if mode == "native" else list(CONTROLLER_CASES),
-                     "causal_followup": causal}
-            (work / f"{slot}.answer.json").write_text(json.dumps(blind), encoding="utf-8")
-            score = grade(blind["answer"], blind["probe_cases"], causal_followup=blind["causal_followup"])
-            native_steps = score["evidence_steps"] if mode == "native" else 0
-            token_counts = [usage.get(field) for field in ("input_tokens", "output_tokens")]
-            total = sum(token_counts) if all(type(value) is int and value >= 0 for value in token_counts) else 0
-            scores.append({**assignment, "status": "OBSERVED", "score": score, "usage": usage,
-                           "recorded_model_turns": 1, "measurements": len(measurements(journal)),
-                           "native_evidence_steps": native_steps,
-                           "native_evidence_steps_per_1000_tokens": 1000 * native_steps / total if total else None,
-                           "elapsed_seconds": round(time.monotonic() - start, 2)})
-        except (ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
-            scores.append({**assignment, "status": "MISSING", "reason": type(error).__name__,
-                           "measurements": len(measurements(journal)),
-                           "elapsed_seconds": round(time.monotonic() - start, 2)})
-        (work / "scorecards.json").write_text(json.dumps(scores, indent=2), encoding="utf-8")
+        except (OSError, subprocess.SubprocessError) as error:
+            outcome = type(error).__name__
+        if log.is_file():
+            _save(work / f"{slot}.receipt.json", {"outcome": outcome, "elapsed_seconds": round(time.monotonic() - start, 2),
+                                                  "prompt_sha256": assignment["prompt_sha256"],
+                                                  "artifacts": _artifacts(log, journal)})
+    scores = []
+    for assignment in design["slots"]:
+        score, blind = _score_slot(work, assignment)
+        scores.append(score)
+        if blind is not None:
+            (work / f"{assignment['id']}.answer.json").write_text(json.dumps(blind), encoding="utf-8")
+    (work / "scorecards.json").write_text(json.dumps(scores, indent=2), encoding="utf-8")
     print(json.dumps(scores))
 
 
@@ -216,37 +313,83 @@ def check() -> None:
         response = {"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps(answer)}}
         finish = {"type": "turn.completed", "usage": {"input_tokens": 42, "output_tokens": 22}}
 
-        def replay(tool_events: list[dict], *, complete: bool = True) -> tuple[dict, list[str], bool, dict]:
+        def replay_trace(tool_events: list[dict], *, complete: bool = True) -> tuple[dict, list[str], bool, dict]:
             lines = [run_start, *tool_events, response, *([finish] if complete else [])]
             trace.write_text("\n".join(map(json.dumps, lines)), encoding="utf-8")
             return read_trace(trace, "native", journal)
 
-        reply, calls, causal, _ = replay(entries)
+        reply, calls, causal, _ = replay_trace(entries)
         if calls != ["a", "e", "a"] or grade(reply, calls, causal_followup=causal)["evidence_steps"] != 2:
             raise SystemExit("legitimate sequential follow-up did not qualify")
-        if replay([entries[0], entries[2], entries[1], *entries[3:]])[2]:
+        if replay_trace([entries[0], entries[2], entries[1], *entries[3:]])[2]:
             raise SystemExit("parallel initial probes were accepted as an adaptive follow-up")
         foreign = {"type": "item.started", "item": {"type": "command_execution"}}
         tampered = json.loads(json.dumps(entries))
         tampered[3]["item"]["result"]["structured_content"]["receipt"] = "fabricated"
         for invalid, complete in [(tampered, True), ([*entries, foreign], True), (entries, False), (entries[:4], True)]:
             try:
-                replay(invalid, complete=complete)
+                replay_trace(invalid, complete=complete)
             except ValueError:
                 continue
             raise SystemExit("invalid probe trace received credit")
-    print(json.dumps({"mcp_stdio": "PASS", "budget": "PASS", "causality": "PASS", "trace_controls": "PASS"}))
+
+        work = folder / "evaluation"
+        design = prepare(work, "offline-control")
+        if {slot["status"] for slot in replay(work)} != {"NOT_RUN"}:
+            raise SystemExit("prepared slots were counted as dispatched")
+        native = next(item for item in design["slots"] if item["mode"] == "native")
+        slot = native["id"]
+        slot_log, slot_journal = work / f"{slot}.jsonl", work / f"{slot}.sqlite3"
+        replay_trace(entries)
+        shutil.copyfile(trace, slot_log)
+        shutil.copyfile(journal, slot_journal)
+        _save(work / f"{slot}.dispatch.json", native)
+        _save(work / f"{slot}.receipt.json", {"outcome": "OK", "elapsed_seconds": .25,
+                                              "prompt_sha256": native["prompt_sha256"],
+                                              "artifacts": _artifacts(slot_log, slot_journal)})
+        for other in design["slots"]:
+            if other is not native:
+                _save(work / f"{other['id']}.dispatch.json", other)
+        expected_scores = replay(work)
+        observed = next(row for row in expected_scores if row["id"] == slot)
+        if (observed["status"] != "OBSERVED" or observed["native_evidence_steps"] != 2
+                or sum(row["status"] == "MISSING" for row in expected_scores) != 3):
+            raise SystemExit("replay did not distinguish settled and interrupted dispatches")
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from unittest.mock import patch
+
+        with (patch("shutil.which", return_value="offline-control"),
+              patch("subprocess.run", side_effect=AssertionError("dispatched slot was submitted twice")),
+              redirect_stdout(StringIO())):
+            run(work, "offline-control")
+        if json.loads((work / "scorecards.json").read_bytes()) != expected_scores:
+            raise SystemExit("independent replay diverged from persisted scorecards")
+        slot_log.write_bytes(slot_log.read_bytes() + b"\n")
+        corrupted = next(row for row in replay(work) if row["id"] == slot)
+        if corrupted["status"] != "INVALID" or corrupted["reason"] != "evidence_digest_mismatch":
+            raise SystemExit("replay accepted a changed trace")
+    print(json.dumps({"mcp_stdio": "PASS", "budget": "PASS", "causality": "PASS", "trace_controls": "PASS",
+                      "dispatch_recovery": "PASS", "independent_replay": "PASS"}))
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--work", type=Path, help="run the model comparison and write local artifacts")
+    mode.add_argument("--prepare", type=Path, help="freeze public prompts and design without a model invocation")
+    mode.add_argument("--replay", type=Path, help="independently rebuild scorecards without a model invocation")
     mode.add_argument("--check", action="store_true", help="exercise offline protocol and grading controls")
     parser.add_argument("--model", default="gpt-6.2-astra")
     args = parser.parse_args()
     if args.check:
         check()
+    elif args.prepare:
+        design = prepare(args.prepare, args.model)
+        print(json.dumps({"slots": len(design["slots"]), "design_sha256":
+                          (args.prepare / "design.sha256").read_text(encoding="ascii")}))
+    elif args.replay:
+        print(json.dumps(replay(args.replay)))
     else:
         run(args.work, args.model)
 
