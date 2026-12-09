@@ -63,7 +63,7 @@ def main() -> None:
         "https://arxiv.org/abs/2609.39488", "Levy and Elad (2026), Correcting CondOT preprint",
         "Explicit midpoint finite-step error for Gaussian flow matching depends on the noise schedule.",
         "Our experiment changes the time mesh while keeping the Gaussian path fixed. The preprint is prior art."))]
-    theory = discovery.observe(question, "FORMAL_DERIVATION", digest(FORMULA.encode()), FORMULA)
+    theory = discovery.observe(question, "ANALYTIC_DERIVATION", digest(FORMULA.encode()), FORMULA)
     deadline = int(time.time()) + 3600
     grant = campaign.authorize(key, budget_ms=plan["budget"]["grant_ms"], deadline=deadline,
                                purpose="one fixed Gaussian flow study")
@@ -141,7 +141,9 @@ def main() -> None:
                 oppositions = [row["assessment"] for row in aggregate if row["verdict"] == "OPPOSES"]
                 claim = discovery.claim(question, "RI experiment operator",
                     f"{promoted['proposal']} improved all observed paired final-holdout seeds over uniform time.",
-                    plan["interpretation"], supports, oppositions)
+                    plan["interpretation"], supports, oppositions,
+                    assumptions=("Exact scalar Gaussian velocity", "Fixed explicit midpoint budget"),
+                    open_questions=("Transfer to learned velocity fields and multidimensional paths",))
     report = {"protocol_sha256": hashlib.sha256(study).hexdigest(), "question": question, "hypotheses": hypotheses,
               "literature": sources, "claim": claim, "grant": grant, "experiments": aggregate,
               "research_records": discovery.records(question), "next_plan": discovery.next_plan(question, 6000)}

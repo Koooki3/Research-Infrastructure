@@ -247,6 +247,8 @@ class Campaigns:
             self._bind_data_role(db, grant_row["id"], data_id, data_purpose, protocol.seeds)
             for asset in (evaluator_id, data_id, initial_id):
                 self._classify(db, asset, list(Sensitivity).index(sensitivity))
+            if data_purpose == DataPurpose.FINAL_HOLDOUT:
+                self._classify(db, data_id, list(Sensitivity).index(Sensitivity.RESTRICTED))
             contract = evaluator_contract()
             execution_environment = environment_id()
             protocol_id = identity(["local-campaign-protocol-v1", spec, evaluator_id, data_id, contract])

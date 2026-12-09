@@ -23,6 +23,8 @@ def main(work: Path) -> None:
     records = {row["id"]: row for row in discovery.records(report["question"])}
     if records.get(report["claim"], {}).get("qualification") != "PROTOCOL_SUPPORTED":
         raise SystemExit("public replay did not establish its bounded empirical claim")
+    if len(records[report["claim"]].get("reproduction", [])) < 2:
+        raise SystemExit("claim does not link its validation and holdout receipts")
     if not any(item["verdict"] == "INVALID" for item in report["experiments"]):
         raise SystemExit("invalid mesh negative control did not fail")
     heldout = next(item for item in report["experiments"] if item["phase"] == "final_holdout")

@@ -99,9 +99,10 @@ class Discovery:
             content = self.ledger._read(db, source["artifact"])
         if excerpt.encode() not in content:
             raise RIError("source snapshot does not contain the cited excerpt")
-        return self._add(question, "source_comparison", {"snapshot": snapshot, "stage": "COMPARED",
-                        "excerpt_sha256": digest(excerpt.encode()), "locator": required(locator),
-                        "comparison": required(comparison)})
+        checked = self._add(question, "source_check", {"snapshot": snapshot, "stage": "SOURCE_CHECKED",
+                            "excerpt_sha256": digest(excerpt.encode()), "locator": required(locator)})
+        return self._add(question, "source_comparison", {"source_check": checked, "stage": "COMPARED",
+                                                          "comparison": required(comparison)})
 
     def plan(self, question: str, record: ResearchPlan, *, validation: ValidationContract | None = None) -> str:
         self._hypothesis(question, record.hypothesis)
@@ -231,9 +232,10 @@ class Discovery:
                     "qualification": qualification, "binding": None if binding is None else binding["id"]})
 
     def observe(self, question: str, provenance: str, locator: str, description: str) -> str:
-        if provenance not in {"FORMAL_DERIVATION", "ORACLE_EVALUATED"}:
+        if provenance not in {"FORMAL_DERIVATION", "ANALYTIC_DERIVATION", "ORACLE_EVALUATED"}:
             raise RIError("unknown research evidence provenance")
-        return self._add(question, "observation", {"provenance": provenance, "locator": required(locator),
+        source = "ANALYTIC_DERIVATION" if provenance == "FORMAL_DERIVATION" else provenance
+        return self._add(question, "observation", {"provenance": source, "locator": required(locator),
                                                     "description": required(description),
                                                     "qualification": "SELF_REPORTED"})
 
@@ -265,10 +267,17 @@ class Discovery:
             assessments.append(record)
         qualified = (len({item["hypothesis"] for item in assessments}) == 1
                      and all(item["qualification"] == "PROTOCOL_VERIFIED" for item in assessments))
+        reproduction = []
+        observations = {record["id"]: record for record in self.records(question) if record["kind"] == "observation"}
+        for identifier in sorted({ref for result in assessments for ref in result["evidence"]}):
+            evidence = observations[identifier]
+            if evidence["qualification"] == "RECEIPT_VERIFIED":
+                reproduction.append({field: evidence[field] for field in ("trial", "run", "locator")})
         return self._add(question, "claim", {"author": required(author), "statement": required(statement),
                     "scope": required(scope), "supports": sorted(set(supports)), "opposes": sorted(set(opposes)),
                     "assumptions": [required(item) for item in assumptions],
                     "open_questions": [required(item) for item in open_questions], "author_session": author_session,
+                    "reproduction": reproduction,
                     "qualification": "PROTOCOL_SUPPORTED" if qualified else "PROVISIONAL"})
 
     def review(self, question: str, claim: str, record: IndependentReview) -> str:
@@ -341,6 +350,9 @@ class Discovery:
         if (case["claim"] != original or before["scope"] == after["scope"]
                 or before["author"] != after["author"] or case["assessment"] not in after["opposes"]):
             raise RIError("claim revision must change scope and account for its counterexample")
+        order = [record["id"] for record in self.records(question) if record["kind"] == "claim"]
+        if order.index(revised) <= order.index(original):
+            raise RIError("claim revision must reference a newer claim")
         return self._add(question, "claim_revision", {"original": original, "revised": revised,
                     "counterexample": counterexample, "resolution": required(resolution)})
 

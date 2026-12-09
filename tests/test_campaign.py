@@ -282,6 +282,33 @@ def score(config, dataset, seed):
         with self.assertRaisesRegex(RIError, "before execution"):
             discovery.bind_trial(question, plan(self.hypothesis, "post hoc"), second_trial)
 
+    def test_counterexample_revises_scope_and_keeps_reproduction_links(self):
+        with self.ledger.transaction(write=False) as db:
+            question = db.execute("SELECT question FROM hypotheses WHERE id=?", (self.hypothesis,)).fetchone()[0]
+        discovery = Discovery(self.ledger)
+
+        def assess(label, value, verdict):
+            plan = discovery.plan(question, ResearchPlan(self.hypothesis, label, "Paired effect", "pilot", .9, .8, 2000),
+                                  validation=ValidationContract("fixture score", 2, -2))
+            trial = self.propose(value)
+            discovery.bind_trial(question, plan, trial)
+            lease = self.acquire(trial)
+            self.campaigns.settle(lease, self.receipt(lease), self.key)
+            observation = discovery.observe_run(question, trial, lease.run, self.key, label)
+            return discovery.assess(question, plan, verdict, label, [observation]), lease.run
+
+        supporting, first_run = assess("initial improvement", 4, "SUPPORTS")
+        original = discovery.claim(question, "operator", "Candidate improves score", "All values", [supporting], [])
+        opposing, second_run = assess("failed counterexample", 1, "OPPOSES")
+        counterexample = discovery.counterexample(question, original, opposing, "decreasing values")
+        revised = discovery.claim(question, "operator", "Trials with larger values improved under the oracle",
+                                  "Increasing values", [supporting], [opposing], assumptions=("Frozen oracle",),
+                                  open_questions=("Other evaluators",))
+        revision = discovery.revise_claim(question, original, revised, counterexample, "Narrowed after opposing receipt")
+        records = {record["id"]: record for record in discovery.records(question)}
+        self.assertEqual(records[revision]["original"], original)
+        self.assertEqual({item["run"] for item in records[revised]["reproduction"]}, {first_run, second_run})
+
     def test_private_candidate_stays_private_after_promotion(self):
         evaluator = self.evaluator + b"# unique public scope\n"
         public = self.make_campaign(evaluator=evaluator, dataset=b"77", initial=b'{"value":77}',
