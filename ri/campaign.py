@@ -86,6 +86,10 @@ class DataPurpose(StrEnum):
     FINAL_HOLDOUT = "FINAL_HOLDOUT"
 
 
+class SearchRunChanged(RIError):
+    """The trial's search history advanced after the caller inspected it."""
+
+
 @dataclass(frozen=True)
 class RunLease:
     run: str
@@ -418,7 +422,7 @@ class Campaigns:
         return any(self._overlapping_split(manifest, self._split_manifest(db, row)) for row in reservations)
 
     def acquire(self, trial: str, worker: str, execution: dict[str, str], key: bytes,
-                *, reproduce: str | None = None) -> RunLease:
+                *, reproduce: str | None = None, expected_search_generation: int | None = None) -> RunLease:
         self.initialize()
         with self.ledger.transaction() as db:
             proposal = self._get_trial(db, trial)
@@ -437,6 +441,14 @@ class Campaigns:
                 raise RIError("search environment differs from the frozen campaign")
             now = self._open(db, row)
             self._reap(db, row["id"], now)
+            runs = db.execute("""SELECT r.*, s.disposition FROM campaign_runs r
+                LEFT JOIN campaign_settlements s ON s.run=r.id WHERE r.trial=? ORDER BY generation""",
+                              (trial,)).fetchall()
+            searches = [run for run in runs if run["mode"] == "search"]
+            if expected_search_generation is not None:
+                latest = searches[-1]["generation"] if searches else 0
+                if latest != expected_search_generation:
+                    raise SearchRunChanged("trial has a newer search run; refresh its research plan")
             spec = Protocol.parse(from_json(row["protocol"]))
             reserve = spec.timeout_seconds * 1000
             if now + spec.timeout_seconds > row["deadline"]:
@@ -465,9 +477,6 @@ class Campaigns:
                     raise RIError("final evaluation authorization overlaps an earlier reserved or spent split")
             elif self._reserved_final_overlap(db, self._split_manifest(db, row)):
                 raise RIError("final evaluation authorization forbids access through a different purpose")
-            runs = db.execute("""SELECT r.*, s.disposition FROM campaign_runs r
-                LEFT JOIN campaign_settlements s ON s.run=r.id WHERE r.trial=? ORDER BY generation""",
-                              (trial,)).fetchall()
             mode = "search" if reproduce is None else "reproduction"
             if reproduce is not None and not any(
                 r["id"] == reproduce and r["disposition"] in ("PROMOTED", "RECORDED", "STALE_INCUMBENT")
@@ -479,9 +488,8 @@ class Campaigns:
             if reproduce is None:
                 if not self._matches_incumbent(db, row, proposal):
                     raise RIError("proposal baseline is no longer the incumbent")
-                attempts = [run for run in runs if run["mode"] == "search"]
-                if (len(attempts) >= min(spec.attempts, spec.budget_seconds // spec.timeout_seconds)
-                        or any(run["disposition"] not in ("EXPIRED", "RETRYABLE") for run in attempts)):
+                if (len(searches) >= min(spec.attempts, spec.budget_seconds // spec.timeout_seconds)
+                        or any(run["disposition"] not in ("EXPIRED", "RETRYABLE") for run in searches)):
                     raise RIError("search trial is terminal or out of attempt budget")
             token = secrets.token_hex(32)
             generation = len(runs) + 1

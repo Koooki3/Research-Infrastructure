@@ -24,6 +24,10 @@ MUTATIONS = {
                         "test_final_access_cannot_be_restored"),
     "final-overlap": ("ri/campaign.py", "return first[0] == second[0] and not set(first[1]).isdisjoint(second[1])",
                       "return first == second", "test_final_holdout_blocks_partial_seed_reuse"),
+    "recovery-generation": ("ri/campaign.py", "if latest != expected_search_generation:", "if False:",
+                            "test_stale_recovery_cannot_spend_an_attempt"),
+    "terminal-science": ("ri/discovery.py", 'latest["disposition"] in {None, "EXPIRED", "RETRYABLE"}',
+                         'latest["disposition"] is None', "test_late_receipt_remains_visible"),
     "hypothesis-binding": ("ri/discovery.py", 'if campaign["hypothesis"] != entry["hypothesis"]:',
                            "if False:", "test_scientific_assessment_requires_preregistered_trial_and_effect"),
 }

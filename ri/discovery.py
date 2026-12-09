@@ -8,7 +8,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from .contracts import RIError, canonical, digest, from_json, identity, integer, number
-from .campaign import Campaigns, Sensitivity
+from .campaign import Campaigns, SearchRunChanged, Sensitivity
 from .ledger import Ledger, required
 
 
@@ -185,7 +185,7 @@ class Discovery:
                 elif identifier in retired:
                     current["state"] = "RETIRED"
                 elif binding is not None:
-                    run = db.execute("""SELECT r.id, r.expires, s.disposition,
+                    run = db.execute("""SELECT r.id, r.generation, r.expires, s.disposition,
                         COALESCE(s.receipt, l.receipt) AS receipt FROM campaign_runs r
                         LEFT JOIN campaign_settlements s ON s.run=r.id
                         LEFT JOIN campaign_late_receipts l ON l.run=r.id WHERE r.trial=? AND r.mode='search'
@@ -198,7 +198,8 @@ class Discovery:
                             state = "RUNNING" if run["expires"] > self.ledger.clock() else "RECOVERY_REQUIRED"
                         elif run["disposition"] in {"EXPIRED", "RETRYABLE"}:
                             state = "RECOVERY_REQUIRED"
-                        current.update(state=state, run=run["id"], has_receipt=run["receipt"] is not None)
+                        current.update(state=state, run=run["id"], run_generation=run["generation"],
+                                       has_receipt=run["receipt"] is not None)
                 states.append(current)
         return states
 
@@ -231,23 +232,28 @@ class Discovery:
         trial = state["trial"]
         if campaigns.inputs(trial).hashes["evaluator"] != evaluator_digest:
             raise RIError("explicit trusted evaluator digest does not match the campaign")
-        if state["state"] == "BOUND":
-            result = execute(campaigns, trial, worker, key, evaluator_digest)
-        else:
-            run = state["run"]
-            result = (campaigns.evidence(trial, run, key) if state["has_receipt"]
-                      else recover(campaigns, run, key))
-            retryable = {"PENDING_RUN_JOURNAL", "PARTIAL_AUTHENTICATED_SAMPLES", "LATE_EVIDENCE_ONLY", "RETRYABLE"}
-            if retry_expired and state["state"] == "RECOVERY_REQUIRED" and result["disposition"] in retryable:
-                result = execute(campaigns, trial, worker, key, evaluator_digest)
+        try:
+            if state["state"] == "BOUND":
+                result = execute(campaigns, trial, worker, key, evaluator_digest, expected_search_generation=0)
+            else:
+                run = state["run"]
+                result = (campaigns.evidence(trial, run, key) if state["has_receipt"]
+                          else recover(campaigns, run, key))
+                retryable = {"PENDING_RUN_JOURNAL", "PARTIAL_AUTHENTICATED_SAMPLES", "LATE_EVIDENCE_ONLY", "RETRYABLE"}
+                if retry_expired and state["state"] == "RECOVERY_REQUIRED" and result["disposition"] in retryable:
+                    result = execute(campaigns, trial, worker, key, evaluator_digest,
+                                     expected_search_generation=state["run_generation"])
+        except SearchRunChanged:
+            return next(entry for entry in self.plan_states(question) if entry["id"] == plan)
         if result["disposition"] in {"PENDING_RUN_JOURNAL", "PARTIAL_AUTHENTICATED_SAMPLES", "RETRYABLE"}:
             return {**result, "plan": plan, "trial": trial, "state": "RECOVERY_REQUIRED"
                     if result["disposition"] == "RETRYABLE" else state["state"]}
         observation_id = self.observe_run(question, trial, result["run"], key, "Authenticated campaign result")
         observation = self._find(question, observation_id, "observation")
-        observed_state = "RECOVERY_REQUIRED" if result["disposition"] == "LATE_EVIDENCE_ONLY" else "AWAITING_ASSESSMENT"
-        return {**result, "plan": plan, "trial": trial, "state": observed_state,
-                "observation": observation_id, "scientific_verdict": _scientific_verdict(state["validation"], observation)}
+        if result["disposition"] == "LATE_EVIDENCE_ONLY":
+            return {**result, "plan": plan, "trial": trial, "state": "RECOVERY_REQUIRED", "observation": observation_id}
+        return {**result, "plan": plan, "trial": trial, "state": "AWAITING_ASSESSMENT", "observation": observation_id,
+                "scientific_verdict": _scientific_verdict(state["validation"], observation)}
 
     def assess(self, question: str, plan: str, verdict: str, analysis: str, evidence: list[str]) -> str:
         entry = self._find(question, plan, "plan")
@@ -266,9 +272,25 @@ class Discovery:
                 raise RIError(f"frozen scientific validation yields {expected}")
             qualification = "EXECUTION_INVALID" if expected == "INVALID" else "PROTOCOL_VERIFIED"
         dependencies = (plan, *evidence) if binding is None else (plan, binding["id"], *evidence)
-        return self._add(question, "assessment", {"plan": plan, "hypothesis": entry["hypothesis"],
-                    "verdict": verdict, "analysis": required(analysis), "evidence": sorted(set(evidence)),
-                    "qualification": qualification, "binding": None if binding is None else binding["id"]}, dependencies)
+        payload = {"plan": plan, "hypothesis": entry["hypothesis"], "verdict": verdict, "analysis": required(analysis),
+                   "evidence": sorted(set(evidence)), "qualification": qualification,
+                   "binding": None if binding is None else binding["id"]}
+        with self.ledger.transaction() as db:
+            current_binding = db.execute("""SELECT id FROM discovery_records WHERE question=? AND kind='trial_binding'
+                AND json_extract(payload,'$.plan')=?""", (question, plan)).fetchone()
+            if (current_binding["id"] if current_binding is not None else None) != payload["binding"]:
+                raise RIError("plan acquired a trial binding; refresh its assessment evidence")
+            if binding is not None:
+                latest = db.execute("""SELECT r.id, s.disposition FROM campaign_runs r
+                    LEFT JOIN campaign_settlements s ON s.run=r.id WHERE r.trial=? AND r.mode='search'
+                    ORDER BY r.generation DESC LIMIT 1""", (binding["trial"],)).fetchone()
+                run = db.execute("SELECT id, original FROM campaign_runs WHERE id=? AND trial=?",
+                                 (verified[0]["run"], binding["trial"])).fetchone()
+                if (latest is None or latest["disposition"] in {None, "EXPIRED", "RETRYABLE"} or run is None
+                        or (run["original"] or run["id"]) != latest["id"]
+                        or (run["original"] is not None and verified[0]["disposition"] != "REPRODUCED")):
+                    raise RIError("assessment requires the terminal search receipt or its matched reproduction")
+            return self._write_record(db, question, "assessment", payload, dependencies)
 
     def observe(self, question: str, provenance: str, locator: str, description: str) -> str:
         if provenance not in {"FORMAL_DERIVATION", "ANALYTIC_DERIVATION", "ORACLE_EVALUATED"}:

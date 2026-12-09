@@ -128,6 +128,59 @@ class CampaignTests(unittest.TestCase):
         result = study.advance(question, plan, "operator", self.key, digest(self.evaluator))
         self.assertEqual((result["run"], result["scientific_verdict"]), (lease.run, "SUPPORTS"))
 
+    def test_stale_recovery_cannot_spend_an_attempt_on_a_newer_expired_run(self):
+        from ri import campaign_runner
+
+        with self.ledger.transaction(write=False) as db:
+            question = db.execute("SELECT question FROM hypotheses WHERE id=?", (self.hypothesis,)).fetchone()[0]
+        campaign = self.make_campaign(protocol=replace(self.protocol, attempts=3, budget_seconds=6))
+        study = Discovery(self.ledger)
+        trial = self.propose(4, campaign)
+        plan = study.plan(question, ResearchPlan(self.hypothesis, "Fence repeated recovery", "Score", "pilot",
+                                                 .9, .9, 2000), validation=ValidationContract("score", 2, -2))
+        study.bind_trial(question, plan, trial)
+        first = self.acquire(trial)
+        self.now += 8
+        original_recover = campaign_runner.recover
+        replacements = []
+
+        def recover_after_competitor(campaigns, run, key):
+            result = original_recover(campaigns, run, key)
+            if run == first.run and not replacements:
+                replacements.append(self.acquire(trial))
+                self.now += 8
+            return result
+
+        with patch.object(campaign_runner, "recover", side_effect=recover_after_competitor):
+            result = study.advance(question, plan, "stale operator", self.key, digest(self.evaluator), retry_expired=True)
+        self.assertEqual((result["run"], result["state"]), (replacements[0].run, "RECOVERY_REQUIRED"))
+        self.assertEqual(len(self.campaigns.status(campaign)["history"]), 2)
+        fresh = study.advance(question, plan, "fresh operator", self.key, digest(self.evaluator), retry_expired=True)
+        self.assertNotEqual(fresh["run"], replacements[0].run)
+        self.assertEqual(fresh["scientific_verdict"], "SUPPORTS")
+
+    def test_late_receipt_remains_visible_without_closing_recoverable_plan(self):
+        with self.ledger.transaction(write=False) as db:
+            question = db.execute("SELECT question FROM hypotheses WHERE id=?", (self.hypothesis,)).fetchone()[0]
+        study = Discovery(self.ledger)
+        trial = self.propose(4)
+        plan = study.plan(question, ResearchPlan(self.hypothesis, "Recover late evidence", "Score", "pilot", .9, .9,
+                                                 2000), validation=ValidationContract("score", 2, -2))
+        study.bind_trial(question, plan, trial)
+        expired = self.acquire(trial)
+        receipt = self.receipt(expired)
+        self.now += 8
+        self.assertEqual(self.campaigns.settle(expired, receipt, self.key)["disposition"], "LATE_EVIDENCE_ONLY")
+        evidence = study.observe_run(question, trial, expired.run, self.key, "Retained late result")
+        with self.assertRaisesRegex(RIError, "terminal search receipt"):
+            study.assess(question, plan, "INVALID", "A late receipt should only be archived", [evidence])
+        self.assertEqual(study.plan_states(question)[0]["state"], "RECOVERY_REQUIRED")
+        archived = study.advance(question, plan, "operator", self.key, digest(self.evaluator))
+        self.assertIn("observation", archived)
+        self.assertNotIn("scientific_verdict", archived)
+        result = study.advance(question, plan, "operator", self.key, digest(self.evaluator), retry_expired=True)
+        self.assertEqual(result["scientific_verdict"], "SUPPORTS")
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

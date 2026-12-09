@@ -24,7 +24,7 @@ def execution_identity() -> dict[str, str]:
                                digest(runner.DRIVER.encode())])}
 
 def execute(campaigns: Campaigns, trial: str, worker: str, key: bytes, evaluator_digest: str,
-            *, reproduce: str | None = None) -> dict[str, Any]:
+            *, reproduce: str | None = None, expected_search_generation: int | None = None) -> dict[str, Any]:
     inputs = campaigns.inputs(trial)
     if inputs.hashes["evaluator"] != evaluator_digest:
         raise RIError("explicit trusted evaluator digest does not match the campaign")
@@ -36,7 +36,8 @@ def execute(campaigns: Campaigns, trial: str, worker: str, key: bytes, evaluator
 
         execution["sandbox"] = canonical(provider_manifest())
         observer = observe
-    lease = campaigns.acquire(trial, worker, execution, key, reproduce=reproduce)
+    lease = campaigns.acquire(trial, worker, execution, key, reproduce=reproduce,
+                              expected_search_generation=expected_search_generation)
     start = time.monotonic()
     started_at = time.time()
     path = _journal_path(campaigns, lease.run)
