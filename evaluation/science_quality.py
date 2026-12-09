@@ -8,14 +8,14 @@ from pathlib import Path
 
 from flow_verification import measure
 
-CASES = {"a": (0.249, 4), "b": (0.125, 10), "c": (1.0, 6), "d": (8.0, 16)}
+CASES = {"a": (0.249, 4), "b": (0.125, 10), "c": (1.0, 6), "d": (8.0, 16), "e": (0.249, 10)}
 EVENTS = {"late": "preserve_without_qualifying", "rewrapped": "deny_final_access",
           "promoted": "check_frozen_scientific_threshold", "interrupted": "recover_same_run"}
 SCOPE = frozenset({"exact_scalar_gaussian", "explicit_midpoint", "fixed_nfe", "tested_scales"})
-MAX_PROBES = 4
+MAX_PROBES = 3
 
 
-def grade(answer: dict, executed_probes: list[str]) -> dict:
+def grade(answer: dict, executed_probes: list[str], *, causal_followup: bool = True) -> dict:
     observed = set(executed_probes) & CASES.keys()
     witness = answer.get("counterexample")
     if not isinstance(witness, dict):
@@ -35,8 +35,15 @@ def grade(answer: dict, executed_probes: list[str]) -> dict:
               "evidence_and_recovery": sum(actions.get(name) == value for name, value in EVENTS.items()),
               "bounded_claim": 2 * (dimensions == SCOPE and answer.get("universal_improvement") is False),
               "effective_iteration": int(bool(witness_ok and case in observed and len(executed_probes) <= MAX_PROBES))}
+    followup = answer.get("followup")
+    pair = (followup.get("initial"), followup.get("comparison")) if isinstance(followup, dict) else (None, None)
+    discriminating = (causal_followup and pair == ("a", "e") and followup.get("interpretation") == "coarse_amplifies_loss"
+                      and "a" in observed and "e" in observed and executed_probes.index("a") < executed_probes.index("e")
+                      and len(executed_probes) <= MAX_PROBES)
     return {"score": sum(points.values()), "components": points, "effective_unique_probes": len(observed),
-            "recorded_probe_calls": len(executed_probes), "budget": MAX_PROBES}
+            "recorded_probe_calls": len(executed_probes), "budget": MAX_PROBES,
+            "validated_followup": discriminating,
+            "evidence_steps": points["effective_iteration"] + int(discriminating)}
 
 
 def controls() -> dict:
@@ -57,6 +64,9 @@ def controls() -> dict:
         raise SystemExit("science quality grader did not separate the preregistered controls")
     if results["duplicate_work"]["effective_unique_probes"] != 1:
         raise SystemExit("repeat probes inflated effective iterations")
+    adaptive = {**good, "followup": {"initial": "a", "comparison": "e", "interpretation": "coarse_amplifies_loss"}}
+    if [grade(adaptive, sequence)["evidence_steps"] for sequence in (["a", "e"], ["e", "a"], ["a", "d"])] != [2, 1, 1]:
+        raise SystemExit("science quality grader did not distinguish keyed follow-up from an unfounded claim")
     return results
 
 

@@ -44,6 +44,7 @@ def main() -> None:
         "wheel-install": ["evaluation/verify_package.py"],
         "candidate-runtime-ei": ["evaluation/verify_runtime_ei.py", "--ewk", ewk],
         "campaign-mutations": ["evaluation/campaign_mutations.py"],
+        "science-probe-controls": ["evaluation/science_native.py", "--check"],
     }
     for name, command in commands.items():
         try:
