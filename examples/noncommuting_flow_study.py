@@ -1,19 +1,19 @@
-"""v0.7 Theoretical Bridge Study: Non-Commuting Coupled 4D Gaussian Flow Matching.
+"""v0.7 Theoretical Bridge Study: Generalized Spectral Bridge (Non-Commuting Endpoints, Commuting Drift).
 
-Addresses F76/F77/F78/F79 and bridges scalar/diagonalizable flows toward non-commuting
-multidimensional probability flows without claiming learned-field or VLA adoption:
-  - Source X_0 ~ N(0, Sigma_0), target X_1 ~ N(0, Sigma_1) independent, Sigma_0 and Sigma_1 SPD
-    with verified non-commutativity ||Sigma_0 Sigma_1 - Sigma_1 Sigma_0||_F > 0.
-  - Interpolant covariance V_t = (1-t)^2 Sigma_0 + t^2 Sigma_1 and linear drift
-    A_t = 0.5 V_t' V_t^{-1}.
-  - Exact Lyapunov check V_t' = A_t V_t + V_t A_t^T and high-precision 256-step RK4 reference check
-    verifying Phi_1 Sigma_0 Phi_1^T == Sigma_1 (and showing naive V_1^{1/2} Sigma_0^{-1/2} is NOT
-    generally the propagator when Sigma_0 and Sigma_1 do not commute).
-  - Evaluates symmetric whitened covariance error ||Sigma_1^{-1/2} Sigma_hat Sigma_1^{-1/2} - I_d||_F / sqrt(d)
-    AND Frobenius relative error ||Sigma_hat - Sigma_1||_F / ||Sigma_1||_F on the EXACT SAME samples
-    and trajectories at fixed NFE=16.
-
-Explicitly labeled: SYNTHETIC_NONCOMMUTING_BRIDGE_STUDY_NO_LIVE_LLM (not learned neural / VLA adoption).
+Scientific Classification Correction (F80):
+  - For independent SPD endpoints X_0 ~ N(0, Sigma_0), X_1 ~ N(0, Sigma_1), even when endpoint
+    covariances do not commute (||Sigma_0 Sigma_1 - Sigma_1 Sigma_0||_F > 0), writing
+    S = Sigma_0^{1/2}, M = S^{-1} Sigma_1 S^{-1}, D(t) = (1-t)^2 I + t^2 M gives
+    A(t) = 0.5 V'(t) V(t)^{-1} = S [(t M - (1-t) I) D(t)^{-1}] S^{-1},
+    so [A(s), A(t)] = 0 identically for all s, t, with exact closed-form propagator
+    Phi_exact(t) = S D(t)^{1/2} S^{-1} (still distinct from V(t)^{1/2} Sigma_0^{-1/2}).
+  - Accordingly, this study is classified as
+    NONCOMMUTING_ENDPOINT_COVARIANCES_COMMUTING_DRIFT_GENERALIZED_SPECTRAL_BRIDGE,
+    NOT truly non-commuting drift dynamics and NOT learned neural / VLA adoption.
+  - Primary correctness oracle is the exact analytic generalized-spectral propagator
+    Phi_exact(1) = S M^{1/2} S^{-1}, cross-checked independently against 256-step RK4.
+  - Also includes a compact 2D correlated-coupling diagnostic check (C = E[X_0 X_1^T] != 0)
+    verifying Schur complement > 0 and non-zero drift commutator [A(0), A(1)] = diag(3/16, -3/16).
 """
 from __future__ import annotations
 
@@ -219,32 +219,95 @@ def _load_math_ns() -> dict[str, Any]:
     return ns
 
 
+def _spd_pow(ns: dict[str, Any], m: list[list[float]], p: float) -> list[list[float]]:
+    evals, evecs = ns["_sym_eigh"](m)
+    n = len(m)
+    diag = [[(evals[i] ** p) if i == j else 0.0 for j in range(n)] for i in range(n)]
+    return ns["_mat_mul"](ns["_mat_mul"](evecs, diag), ns["_mat_t"](evecs))
+
+
 def verify_noncommuting_reference_checks() -> dict[str, Any]:
-    """Verify Lyapunov identity V'=AV+VA^T, non-commutativity, and 256-step RK4 reference accuracy."""
+    """Verify F80 analytic generalized-spectral propagator, commuting drift [A(s),A(t)]=0, RK4 cross-check,
+    and optional 2D correlated-coupling non-commuting drift diagnostic."""
     ns = _load_math_ns()
-    rng = random.Random(7001)
-    s0, s1 = ns["_pair_covariances"](rng, 4, "noncommuting_bimodal")
-    comm = ns["_mat_add"](ns["_mat_mul"](s0, s1), ns["_mat_mul"](s1, s0), -1.0)
-    comm_norm = math.sqrt(math.fsum(comm[i][j] ** 2 for i in range(4) for j in range(4)))
+    max_norm_drift_comm = 0.0
+    max_exact_vs_rk4_phi = 0.0
     max_lyapunov_residual = 0.0
-    for t in (0.1, 0.35, 0.5, 0.8):
-        vt = [[((1.0 - t) ** 2) * s0[i][j] + (t ** 2) * s1[i][j] for j in range(4)] for i in range(4)]
-        vdot = [[-2.0 * (1.0 - t) * s0[i][j] + 2.0 * t * s1[i][j] for j in range(4)] for i in range(4)]
-        at = ns["_drift_matrix"](t, s0, s1)
-        rhs = ns["_mat_add"](ns["_mat_mul"](at, vt), ns["_mat_mul"](vt, ns["_mat_t"](at)), 1.0)
-        res = math.sqrt(math.fsum((vdot[i][j] - rhs[i][j]) ** 2 for i in range(4) for j in range(4)))
-        max_lyapunov_residual = max(max_lyapunov_residual, res)
-    # 256-step RK4 (NFE=1024) high-precision reference check
-    cov_ref = ns["_integrate_cov"](s0, s1, "rk4", "uniform", 1024)
-    ref_err = ns["_metrics"](s1, cov_ref)
-    assert comm_norm > 1.0, "expected strictly non-commuting SPD covariances"
+    comm_norm_7001 = 0.0
+    rk4_err_7001: dict[str, float] = {}
+
+    for seed in (7001, 7002, 7003):
+        rng = random.Random(seed)
+        s0, s1 = ns["_pair_covariances"](rng, 4, "noncommuting_bimodal")
+        comm = ns["_mat_add"](ns["_mat_mul"](s0, s1), ns["_mat_mul"](s1, s0), -1.0)
+        c_norm = math.sqrt(math.fsum(comm[i][j] ** 2 for i in range(4) for j in range(4)))
+        if seed == 7001:
+            comm_norm_7001 = c_norm
+        # Verify drift commutator [A(s), A(t)] == 0 (F80)
+        for s_t, t_t in ((0.1, 0.8), (0.25, 0.7)):
+            a_s = ns["_drift_matrix"](s_t, s0, s1)
+            a_t = ns["_drift_matrix"](t_t, s0, s1)
+            dc = ns["_mat_add"](ns["_mat_mul"](a_s, a_t), ns["_mat_mul"](a_t, a_s), -1.0)
+            dc_norm = math.sqrt(math.fsum(dc[i][j] ** 2 for i in range(4) for j in range(4)))
+            n_s = math.sqrt(math.fsum(a_s[i][j] ** 2 for i in range(4) for j in range(4)))
+            n_t = math.sqrt(math.fsum(a_t[i][j] ** 2 for i in range(4) for j in range(4)))
+            max_norm_drift_comm = max(max_norm_drift_comm, dc_norm / max(1e-18, n_s * n_t))
+        # Exact closed-form generalized spectral propagator Phi_exact(1) = S M^{1/2} S^{-1}
+        s_half = _spd_pow(ns, s0, 0.5)
+        s_inv_half = _spd_pow(ns, s0, -0.5)
+        m_mat = ns["_mat_mul"](ns["_mat_mul"](s_inv_half, s1), s_inv_half)
+        phi_exact = ns["_mat_mul"](ns["_mat_mul"](s_half, _spd_pow(ns, m_mat, 0.5)), s_inv_half)
+        cov_exact = ns["_mat_mul"](ns["_mat_mul"](phi_exact, s0), ns["_mat_t"](phi_exact))
+        exact_err = ns["_metrics"](s1, cov_exact)
+        assert exact_err["sym_whitened"] < 1e-11, f"analytic propagator failed: {exact_err}"
+        # Independent 256-step RK4 cross-check
+        cov_ref = ns["_integrate_cov"](s0, s1, "rk4", "uniform", 1024)
+        ref_err = ns["_metrics"](s1, cov_ref)
+        diff_cov = ns["_mat_add"](cov_exact, cov_ref, -1.0)
+        s1_norm = math.sqrt(math.fsum(s1[i][j] ** 2 for i in range(4) for j in range(4)))
+        rel_cov_diff = math.sqrt(math.fsum(diff_cov[i][j] ** 2 for i in range(4) for j in range(4))) / s1_norm
+        max_exact_vs_rk4_phi = max(max_exact_vs_rk4_phi, rel_cov_diff)
+        if seed == 7001:
+            rk4_err_7001 = ref_err
+        for t in (0.1, 0.35, 0.5, 0.8):
+            vt = [[((1.0 - t) ** 2) * s0[i][j] + (t ** 2) * s1[i][j] for j in range(4)] for i in range(4)]
+            vdot = [[-2.0 * (1.0 - t) * s0[i][j] + 2.0 * t * s1[i][j] for j in range(4)] for i in range(4)]
+            at = ns["_drift_matrix"](t, s0, s1)
+            rhs = ns["_mat_add"](ns["_mat_mul"](at, vt), ns["_mat_mul"](vt, ns["_mat_t"](at)), 1.0)
+            res = math.sqrt(math.fsum((vdot[i][j] - rhs[i][j]) ** 2 for i in range(4) for j in range(4)))
+            max_lyapunov_residual = max(max_lyapunov_residual, res)
+
+    # Optional 2D correlated-coupling non-commuting drift diagnostic (C != 0; distinct from independent noise!)
+    s0_c = [[1.0, 0.0], [0.0, 1.0]]
+    s1_c = [[4.0, 0.0], [0.0, 1.0]]
+    c_mat = [[0.0, 0.5], [-0.5, 0.0]]
+    c_t = ns["_mat_t"](c_mat)
+    schur = ns["_mat_add"](s1_c, ns["_mat_mul"](c_t, c_mat), -1.0)
+    assert schur[0][0] > 0 and schur[1][1] > 0
+
+    def _corr_drift(t: float) -> list[list[float]]:
+        vt = [[((1.0 - t) ** 2) * s0_c[i][j] + (t ** 2) * s1_c[i][j]
+               + t * (1.0 - t) * (c_mat[i][j] + c_t[i][j]) for j in range(2)] for i in range(2)]
+        num = [[-(1.0 - t) * s0_c[i][j] + t * s1_c[i][j]
+                + (1.0 - t) * c_t[i][j] - t * c_mat[i][j] for j in range(2)] for i in range(2)]
+        return ns["_mat_mul"](num, ns["_mat_inv"](vt))
+
+    a0_c, a1_c = _corr_drift(0.0), _corr_drift(1.0)
+    comm_2d = ns["_mat_add"](ns["_mat_mul"](a0_c, a1_c), ns["_mat_mul"](a1_c, a0_c), -1.0)
+    assert abs(comm_2d[0][0] - 3.0 / 16.0) < 1e-12 and abs(comm_2d[1][1] + 3.0 / 16.0) < 1e-12
+    assert comm_norm_7001 > 1.0, "expected non-commuting endpoint covariances"
+    assert max_norm_drift_comm < 1e-11, f"expected commuting drift for independent endpoints: {max_norm_drift_comm}"
     assert max_lyapunov_residual < 1e-11, f"Lyapunov identity failed: {max_lyapunov_residual}"
-    assert ref_err["sym_whitened"] < 1e-6, f"256-step RK4 reference inaccurate: {ref_err}"
+    assert rk4_err_7001["sym_whitened"] < 1e-6, f"256-step RK4 reference inaccurate: {rk4_err_7001}"
     return {
-        "commutator_frobenius_norm": round(comm_norm, 6),
+        "scientific_classification": "NONCOMMUTING_ENDPOINT_COVARIANCES_COMMUTING_DRIFT_GENERALIZED_SPECTRAL_BRIDGE",
+        "commutator_frobenius_norm": round(comm_norm_7001, 6),
+        "max_normalized_drift_commutator_3seeds": max_norm_drift_comm,
+        "max_analytic_vs_rk4_256_cov_diff_3seeds": max_exact_vs_rk4_phi,
         "max_lyapunov_residual": max_lyapunov_residual,
-        "rk4_256step_sym_whitened_error": ref_err["sym_whitened"],
-        "rk4_256step_frobenius_error": ref_err["frobenius"],
+        "rk4_256step_sym_whitened_error": rk4_err_7001["sym_whitened"],
+        "rk4_256step_frobenius_error": rk4_err_7001["frobenius"],
+        "correlated_2d_noncommuting_drift_diag": [round(comm_2d[0][0], 6), round(comm_2d[1][1], 6)],
     }
 
 
@@ -458,8 +521,8 @@ def run_study(work: Path) -> dict[str, Any]:
     assert pstates[prop_h1]["current_evidence_status"] == "CONTESTED"
     assert rep["capability"] == "SCORE_REPLAY_VERIFIED" and rep["observations_replayed"] == 4
     return {
-        "study": "v0.7_noncommuting_coupled_4d_gaussian_bridge",
-        "study_status": "SYNTHETIC_NONCOMMUTING_BRIDGE_STUDY_NO_LIVE_LLM",
+        "study": "v0.7_generalized_spectral_4d_gaussian_bridge",
+        "study_status": "NONCOMMUTING_ENDPOINT_COVARIANCES_COMMUTING_DRIFT_GENERALIZED_SPECTRAL_BRIDGE",
         "learned_vla_adoption_status": "BLOCKED_NO_LOCAL_LEARNED_CHECKPOINT_OR_CLUSTER_VPN",
         "reference_checks": ref_checks,
         "h1_unimodal_sym_whitened": r_uni,

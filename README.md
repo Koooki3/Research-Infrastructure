@@ -1,6 +1,6 @@
 # Research Infrastructure
 
-RI (`0.5.2.dev0`) is a zero-dependency local research ledger and experimental runtime. It freezes evaluation contracts, metric definitions, and dataset split identities, enforces transactional multi-operator inbox approvals and unified default-closed visibility, measures candidate changes under a soft wall-time budget, and preserves tamper-evident evidence for promotions, rejections, counterexamples, and DB-free score-replayable research packages.
+RI (`0.5.3.dev0`) is a zero-dependency local research ledger and experimental runtime. It freezes evaluation contracts, metric definitions, and dataset split identities, enforces transactional multi-operator inbox approvals and unified default-closed visibility, measures candidate changes under a soft wall-time budget, and preserves tamper-evident evidence for promotions, rejections, counterexamples, and DB-free score-replayable research packages.
 
 ## Quick start
 
@@ -40,4 +40,4 @@ Keep `main` linear, verified, and releasable:
 
 ## Validation and design records
 
-[v0.5.2 / v0.7 closure & non-commuting bridge](outputs/RI-v0.5.2-v0.7-validation.md) · [v0.5.1 / v0.6 closure & 4D adoption](outputs/RI-v0.5.1-v0.6-validation.md) · [v0.5 snapshot](outputs/RI-v0.5-validation.md) · [v0.3 study](outputs/RI-v0.3-validation.md) · [v0.2 architecture](outputs/RI-v0.2-design.md) · [v0.1 ablation](outputs/RI-ablation-report.md)
+[v0.5.3 scientific classification & F80–F84 closure](outputs/RI-v0.5.3-validation.md) · [v0.5.2 / v0.7 snapshot](outputs/RI-v0.5.2-v0.7-validation.md) · [v0.5.1 / v0.6 closure & 4D adoption](outputs/RI-v0.5.1-v0.6-validation.md) · [v0.5 snapshot](outputs/RI-v0.5-validation.md) · [v0.3 study](outputs/RI-v0.3-validation.md) · [v0.2 architecture](outputs/RI-v0.2-design.md) · [v0.1 ablation](outputs/RI-ablation-report.md)

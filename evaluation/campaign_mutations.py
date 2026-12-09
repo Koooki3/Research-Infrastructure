@@ -99,12 +99,12 @@ MUTATIONS = {
                                   "test_v052_closure.py",
                                   "test_f73_concurrent_revise_claim_prevents_fork_and_detects_legacy_fork"),
     "f74-scoped-opposition-matching": ("ri/discovery.py",
-                                       'if metric is not None and isinstance(opp_metric, str) and opp_metric != metric:\n'
-                                       '                    related.append({"id": rec["id"], "reason": "DIFFERENT_METRIC", "metric": opp_metric})\n'
-                                       '                    continue',
+                                       'if opp_name != metric_contract.get("name"):\n'
+                                       '                        related.append({"id": rec["id"], "reason": "DIFFERENT_METRIC", "metric": opp_name})\n'
+                                       '                        continue',
                                        'if False:\n'
-                                       '                    related.append({"id": rec["id"], "reason": "DIFFERENT_METRIC", "metric": opp_metric})\n'
-                                       '                    continue',
+                                       '                        related.append({"id": rec["id"], "reason": "DIFFERENT_METRIC", "metric": opp_name})\n'
+                                       '                        continue',
                                        "test_v052_closure.py",
                                        "test_f74_scoped_opposition_matching_and_three_axis_claim_status"),
     "f75-trusted-manifest-pin": ("ri/report.py",
@@ -114,6 +114,34 @@ MUTATIONS = {
                                  '        raise RIError("research package manifest digest does not match expected trusted digest")',
                                  "test_v052_closure.py",
                                  "test_f75_package_tiers_symlink_rejection_and_db_free_score_replay"),
+    "f81-question-authority-on-create": ("ri/campaign.py",
+                                         'self._verify_question_authority(db, str(qrow["question"]), authority)',
+                                         'pass',
+                                         "test_v053_closure.py",
+                                         "test_f81_single_question_authority_blocks_second_key_campaign_hijack"),
+    "f82-unbound-prose-no-escalate": ("ri/discovery.py",
+                                      'evidence_status = "UNBOUND_PROSE_OBSERVED"',
+                                      'evidence_status = "PROTOCOL_SUPPORTED"',
+                                      "test_v053_closure.py",
+                                      "test_f82_unbound_prose_never_escalates_and_metric_contract_unit_distinguished"),
+    "f83-empty-replay-guard": ("ri/report.py",
+                               'if replayed_obs == 0:\n'
+                               '        return {\n'
+                               '            **verified,\n'
+                               '            "replay_available": False,\n'
+                               '            "capability": "CHECKSUM_VERIFIED_PACKAGE_NO_OBSERVATIONS",',
+                               'if False:\n'
+                               '        return {\n'
+                               '            **verified,\n'
+                               '            "replay_available": False,\n'
+                               '            "capability": "CHECKSUM_VERIFIED_PACKAGE_NO_OBSERVATIONS",',
+                               "test_v053_closure.py",
+                               "test_f83_replay_rejects_empty_package_mismatched_binding_and_decision_drift"),
+    "f84-nested-private-ref-filter": ("ri/discovery.py",
+                                      'for field in ("evidence", "supports", "opposes", "unaddressed_oppositions",',
+                                      'for field in ("evidence", "supports", "opposes",',
+                                      "test_v053_closure.py",
+                                      "test_f84_public_projection_excludes_claim_embedding_private_unaddressed_opposition"),
 }
 
 

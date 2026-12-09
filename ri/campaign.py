@@ -419,6 +419,10 @@ class Campaigns:
         with self.ledger.transaction() as db:
             if db.execute("SELECT profile FROM settings").fetchone()[0] != "algorithm":
                 raise RIError("local campaign execution requires the algorithm profile")
+            qrow = db.execute("SELECT question FROM hypotheses WHERE id=?", (hypothesis,)).fetchone()
+            if qrow is None:
+                raise RIError("unknown research hypothesis")
+            self._verify_question_authority(db, str(qrow["question"]), authority)
             if parent is not None:
                 previous = self._get_campaign(db, parent)
                 if previous["hypothesis"] != hypothesis:

@@ -533,12 +533,12 @@ class Discovery:
         if min_support_threshold is None or threshold > min_support_threshold:
             raise RIError("proposition threshold exceeds the frozen supporting contract")
         population_manifests.sort(key=lambda item: (item["population_id"], item["seeds"]))
-        direct_opps, related_opps = self._classify_oppositions(
-            records, spec.hypothesis, metric=expected_metric["name"],
+        direct_opps, related_opps, unresolved_app = self._classify_oppositions(
+            records, spec.hypothesis, metric_contract=expected_metric,
             baseline=spec.baseline, candidate=spec.candidate,
         )
         unaddressed = sorted(set(direct_opps) - set(opposes))
-        # Listing an opposition acknowledges it; it does not mechanically resolve a contradiction (F63/F74).
+        # Listing an opposition acknowledges it; it does not mechanically resolve a contradiction (F63/F74/F82).
         has_direct_opposition = bool(opposes) or bool(direct_opps)
         qualification = "CONTESTED" if has_direct_opposition else "PROTOCOL_SUPPORTED"
         verified_facts = {
@@ -562,6 +562,7 @@ class Discovery:
             "acknowledged_oppositions": sorted(set(opposes)),
             "unaddressed_oppositions": unaddressed,
             "related_hypothesis_oppositions": related_opps,
+            "unresolved_applicability_oppositions": unresolved_app,
             "holdout_attestation": holdout_attestation,
             "sealed_holdout_verified": holdout_attestation == "OPERATOR_DECLARED_SEALED_CONSUMED",
             "reproduction": reproduction,
@@ -570,7 +571,7 @@ class Discovery:
         return self._add(question, "proposition", payload, (*supports, *opposes))
 
     def proposition_states(self, question: str) -> dict[str, dict[str, Any]]:
-        """Dynamically evaluate current validity of every proposition against matching oppositions (F74)."""
+        """Dynamically evaluate current validity of every proposition against matching oppositions (F74/F82)."""
         with self.ledger.transaction(write=False) as db:
             return self._proposition_states_from_records(self._records_in_tx(db, question))
 
@@ -580,8 +581,12 @@ class Discovery:
         for prop in (r for r in records if r["kind"] == "proposition"):
             pid = prop["id"]
             hyp = prop["hypothesis"]
-            direct_opps, related_opps = Discovery._classify_oppositions(
-                records, hyp, metric=prop.get("metric"),
+            prop_mc = {
+                "name": prop.get("metric"), "unit": prop.get("unit"),
+                "direction": prop.get("direction"), "aggregation": prop.get("aggregation"),
+            }
+            direct_opps, related_opps, unresolved_app = Discovery._classify_oppositions(
+                records, hyp, metric_contract=prop_mc,
                 baseline=prop.get("baseline"), candidate=prop.get("candidate"),
             )
             ack = set(prop.get("opposes", []))
@@ -597,6 +602,7 @@ class Discovery:
                 "current_evidence_status": current_status,
                 "current_status": current_status,
                 "direct_oppositions": direct_opps,
+                "unresolved_applicability_oppositions": unresolved_app,
                 "related_hypothesis_oppositions": related_opps,
                 "acknowledged_oppositions": sorted(ack),
                 "new_oppositions_since_creation": new_opps,
@@ -632,8 +638,9 @@ class Discovery:
         unaddressed: list[str] = []
         if len(hypotheses) == 1:
             hyp = next(iter(hypotheses))
-            metric, base, cand = self._target_scope_for_claim(records, prop_record, assessments)
-            direct_opps, _ = self._classify_oppositions(records, hyp, metric=metric, baseline=base, candidate=cand)
+            mc, base, cand = self._target_scope_for_claim(records, prop_record, assessments)
+            direct_opps, _, _ = self._classify_oppositions(records, hyp, metric_contract=mc,
+                                                           baseline=base, candidate=cand)
             unaddressed = sorted(set(direct_opps) - set(opposes))
         prop_qualification = "UNBOUND"
         dependencies: list[str] = [*supports, *opposes]
@@ -974,9 +981,9 @@ class Discovery:
             related_opps: list[dict[str, Any]] = []
             if len(hypotheses) == 1:
                 hyp = next(iter(hypotheses))
-                metric, base, cand = Discovery._target_scope_for_claim(records, prop_rec, assessments)
-                direct_opps, related_opps = Discovery._classify_oppositions(
-                    records, hyp, metric=metric, baseline=base, candidate=cand,
+                mc, base, cand = Discovery._target_scope_for_claim(records, prop_rec, assessments)
+                direct_opps, related_opps, _ = Discovery._classify_oppositions(
+                    records, hyp, metric_contract=mc, baseline=base, candidate=cand,
                 )
             unaddressed = sorted(set(direct_opps) - set(claim["opposes"]))
             unresolved = sorted((direct_ce[cid] | inherited_unresolved[cid]) - resolved_by_rev[cid])
@@ -987,19 +994,22 @@ class Discovery:
                 lifecycle = "CONTESTED"
             else:
                 lifecycle = "ACTIVE"
-            if isinstance(prop_id, str) and prop_id in prop_states:
-                evidence_status = prop_states[prop_id]["current_evidence_status"]
+            has_bound_prop = isinstance(prop_id, str) and prop_id in prop_states
+            if has_bound_prop:
+                evidence_status = prop_states[str(prop_id)]["current_evidence_status"]
                 if unresolved or unaddressed:
                     evidence_status = "CONTESTED"
             elif unresolved or unaddressed or direct_opps or claim["opposes"]:
                 evidence_status = "CONTESTED"
             elif (len(hypotheses) == 1
                   and all(r["qualification"] == "PROTOCOL_VERIFIED" for r in assessments)):
-                evidence_status = "PROTOCOL_SUPPORTED"
+                # Unbound prose claims NEVER escalate to PROTOCOL_SUPPORTED dynamically (F48/F82).
+                evidence_status = "UNBOUND_PROSE_OBSERVED"
             else:
                 evidence_status = "PROVISIONAL"
             scientifically_uncontested = (
-                lifecycle == "ACTIVE"
+                has_bound_prop
+                and lifecycle == "ACTIVE"
                 and evidence_status == "PROTOCOL_SUPPORTED"
                 and not unresolved and not unaddressed and not claim["opposes"]
             )
@@ -1074,10 +1084,16 @@ class Discovery:
                     val = rec.get(field)
                     if isinstance(val, str):
                         refs.append(val)
-                for field in ("evidence", "supports", "opposes"):
+                for field in ("evidence", "supports", "opposes", "unaddressed_oppositions",
+                              "acknowledged_oppositions", "resolved_counterexamples",
+                              "remaining_counterexamples", "unresolved_applicability_oppositions"):
                     vals = rec.get(field)
                     if isinstance(vals, list):
                         refs.extend(v for v in vals if isinstance(v, str))
+                rel_opps = rec.get("related_hypothesis_oppositions")
+                if isinstance(rel_opps, list):
+                    refs.extend(item["id"] for item in rel_opps
+                                if isinstance(item, dict) and isinstance(item.get("id"), str))
                 if any(ref in excluded_ids for ref in refs):
                     excluded_ids.add(rid)
                     changed = True
@@ -1193,49 +1209,66 @@ class Discovery:
 
     @staticmethod
     def _target_scope_for_claim(records: list[dict[str, Any]], prop_record: dict[str, Any] | None,
-                                assessments: list[dict[str, Any]]) -> tuple[str | None, str | None, str | None]:
+                                assessments: list[dict[str, Any]]
+                                ) -> tuple[dict[str, Any] | None, str | None, str | None]:
         del records, assessments
         if prop_record is not None:
-            return (prop_record.get("metric"), prop_record.get("baseline"), prop_record.get("candidate"))
-        # Unbound prose claims lack a frozen (metric, baseline, candidate) scope; stay conservative (F74).
+            mc = {
+                "name": prop_record.get("metric"), "unit": prop_record.get("unit"),
+                "direction": prop_record.get("direction"), "aggregation": prop_record.get("aggregation"),
+            }
+            return (mc, prop_record.get("baseline"), prop_record.get("candidate"))
+        # Unbound prose claims lack a frozen (metric_contract, baseline, candidate) scope; stay conservative (F74/F82).
         return (None, None, None)
 
     @staticmethod
     def _classify_oppositions(records: list[dict[str, Any]], hypothesis: str, *,
-                              metric: str | None = None, baseline: str | None = None,
-                              candidate: str | None = None) -> tuple[list[str], list[dict[str, Any]]]:
-        """Separate direct oppositions matching (hypothesis, metric, baseline, candidate) from related ones (F74)."""
+                              metric_contract: dict[str, Any] | None = None,
+                              baseline: str | None = None,
+                              candidate: str | None = None) -> tuple[list[str], list[dict[str, Any]], list[str]]:
+        """3-state opposition matching (direct / related / unresolved_applicability) under F74/F82."""
         by_id = {r["id"]: r for r in records}
         direct: list[str] = []
         related: list[dict[str, Any]] = []
+        unresolved_app: list[str] = []
         for rec in records:
             if (rec["kind"] != "assessment" or rec["hypothesis"] != hypothesis
                     or rec["verdict"] != "OPPOSES" or rec["qualification"] != "PROTOCOL_VERIFIED"):
                 continue
             bid = rec.get("binding")
             binding = by_id.get(bid) if isinstance(bid, str) else None
-            if binding is not None and (metric is not None or (baseline is not None and candidate is not None)):
+            if binding is not None and (metric_contract is not None or (baseline is not None and candidate is not None)):
                 opp_mc = binding.get("metric_contract") or {}
                 opp_in = binding.get("inputs") or {}
-                opp_metric = opp_mc.get("name")
+                opp_name = opp_mc.get("name")
                 opp_base = opp_in.get("baseline")
                 opp_cand = opp_in.get("candidate")
-                if metric is not None and isinstance(opp_metric, str) and opp_metric != metric:
-                    related.append({"id": rec["id"], "reason": "DIFFERENT_METRIC", "metric": opp_metric})
-                    continue
+                if metric_contract is not None and isinstance(opp_name, str):
+                    if opp_name != metric_contract.get("name"):
+                        related.append({"id": rec["id"], "reason": "DIFFERENT_METRIC", "metric": opp_name})
+                        continue
+                    if (opp_mc.get("unit") != metric_contract.get("unit")
+                            or opp_mc.get("direction") != metric_contract.get("direction")
+                            or opp_mc.get("aggregation") != metric_contract.get("aggregation")):
+                        related.append({"id": rec["id"], "reason": "DIFFERENT_METRIC_CONTRACT", "metric": opp_name})
+                        continue
                 if (baseline is not None and candidate is not None
                         and isinstance(opp_base, str) and isinstance(opp_cand, str)
                         and (opp_base != baseline or opp_cand != candidate)):
                     related.append({"id": rec["id"], "reason": "DIFFERENT_CANDIDATE_OR_BASELINE",
-                                    "metric": opp_metric})
+                                    "metric": opp_name})
                     continue
-            direct.append(rec["id"])
-        return sorted(direct), sorted(related, key=lambda item: str(item["id"]))
+                direct.append(rec["id"])
+            else:
+                # Cannot prove non-applicability (unbound opposition or unbound prose claim) -> conservative
+                direct.append(rec["id"])
+                unresolved_app.append(rec["id"])
+        return sorted(direct), sorted(related, key=lambda item: str(item["id"])), sorted(unresolved_app)
 
     @staticmethod
     def _unaddressed_oppositions(records: list[dict[str, Any]], hypothesis: str,
                                  acknowledged: set[str]) -> list[str]:
-        direct, _ = Discovery._classify_oppositions(records, hypothesis)
+        direct, _, _ = Discovery._classify_oppositions(records, hypothesis)
         return sorted(item for item in direct if item not in acknowledged)
 
     def _hypothesis(self, question: str, hypothesis: str) -> None:

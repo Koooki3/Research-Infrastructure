@@ -13,7 +13,7 @@ from typing import Any
 
 from . import __version__
 from .campaign import Campaigns
-from .contracts import Protocol, RIError, canonical, digest, from_json, identity
+from .contracts import Decision, Protocol, RIError, canonical, digest, from_json, identity
 from .discovery import Discovery, _scientific_verdict
 from .execution_contract import environment
 from .ledger import Ledger
@@ -481,7 +481,14 @@ def replay_research_package(package_dir: Path, *, expected_manifest_sha256: str 
         if pdoc["evaluator"] != receipt["inputs"]["evaluator"] or pdoc["dataset"] != receipt["inputs"]["dataset"]:
             raise RIError("frozen protocol inputs disagree with receipt inputs")
         obs_payload = receipt["observation"]
-        verified_decision(spec, obs_payload)
+        recomputed_decision = verified_decision(spec, obs_payload)
+        disp = rec.get("disposition")
+        if disp in {"PROMOTED", "EVALUATED_ONLY"} and recomputed_decision != Decision.PROMOTE:
+            raise RIError("recomputed receipt decision disagrees with PROMOTED/EVALUATED_ONLY disposition")
+        if disp == "INVALID" and recomputed_decision != Decision.INVALID:
+            raise RIError("recomputed receipt decision disagrees with INVALID disposition")
+        if disp == "RECORDED" and recomputed_decision not in {Decision.REJECT, Decision.INCONCLUSIVE, Decision.FALSIFIED}:
+            raise RIError("recomputed receipt decision disagrees with RECORDED disposition")
         direction = 1 if spec.direction == "max" else -1
         effects = ([direction * (after - before) for _, before, after in obs_payload["scores"]]
                    if obs_payload["outcome"] == "ok" else [])
@@ -502,14 +509,56 @@ def replay_research_package(package_dir: Path, *, expected_manifest_sha256: str 
         binding = by_id.get(str(rec["binding"]))
         if binding is None or binding["kind"] != "trial_binding":
             raise RIError("assessment references missing trial_binding in records.json")
+        if binding.get("plan") != rec.get("plan") or binding.get("hypothesis") != rec.get("hypothesis"):
+            raise RIError("assessment plan or hypothesis disagrees with frozen trial_binding")
         obs_refs = [by_id[oid] for oid in rec["evidence"] if oid in by_id
                     and by_id[oid].get("qualification") == "RECEIPT_VERIFIED"]
         if len(obs_refs) != 1:
-            raise RIError("bound assessment missing verified observation in records.json")
-        expected_verdict = _scientific_verdict(binding["validation"], obs_refs[0])
+            raise RIError("bound assessment missing single verified observation in records.json")
+        obs_ref = obs_refs[0]
+        if obs_ref.get("trial") != binding.get("trial"):
+            raise RIError("bound assessment observation trial disagrees with trial_binding")
+        if obs_ref.get("inputs") != binding.get("inputs"):
+            raise RIError("bound assessment observation inputs disagree with trial_binding")
+        if (binding.get("metric_contract") is not None
+                and obs_ref.get("metric_contract") != binding["metric_contract"]):
+            raise RIError("bound assessment observation metric_contract disagrees with trial_binding")
+        expected_verdict = _scientific_verdict(binding["validation"], obs_ref)
         if rec["verdict"] != expected_verdict:
             raise RIError("recomputed scientific verdict disagrees with recorded assessment")
         reverified_assessments += 1
+
+    if replayed_obs == 0:
+        return {
+            **verified,
+            "replay_available": False,
+            "capability": "CHECKSUM_VERIFIED_PACKAGE_NO_OBSERVATIONS",
+            "reason": "package contains zero RECEIPT_VERIFIED observations to replay",
+            "records_verified": len(records),
+            "observations_replayed": 0,
+            "assessments_reverified": 0,
+        }
+
+    # Cross-check derived proposition and claim states against manifest bundle when unredacted (F83)
+    if int(manifest.get("redacted_private_records") or 0) == 0:
+        derived_props = Discovery._proposition_states_from_records(records)
+        derived_claims = Discovery._claim_states_from_records(records)
+        bundle = manifest["bundle"]
+        for prop in bundle.get("propositions", []):
+            pid = prop["id"]
+            if pid not in derived_props:
+                raise RIError(f"manifest bundle proposition missing from records.json: {pid}")
+            if prop.get("current_state", {}).get("current_evidence_status") != derived_props[pid]["current_evidence_status"]:
+                raise RIError(f"manifest bundle proposition state disagrees with records.json: {pid}")
+        for bucket in ("active_claims", "contested_claims", "superseded_claims"):
+            for claim in bundle.get(bucket, []):
+                cid = claim["id"]
+                if cid not in derived_claims:
+                    raise RIError(f"manifest bundle claim missing from records.json: {cid}")
+                lc = claim.get("lifecycle", {})
+                if (lc.get("status") != derived_claims[cid]["status"]
+                        or lc.get("current_evidence_status") != derived_claims[cid]["current_evidence_status"]):
+                    raise RIError(f"manifest bundle claim state disagrees with records.json: {cid}")
 
     return {
         **verified,
