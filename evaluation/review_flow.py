@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from ri.contracts import canonical, digest, from_json  # noqa: E402
+from ri.contracts import canonical, digest, from_json, identity  # noqa: E402
 from ri.discovery import Discovery  # noqa: E402
 from ri.ledger import Ledger  # noqa: E402
 
@@ -54,25 +54,37 @@ def main() -> None:
         material["exploratory_mechanisms"] = {"grid": follow_up["grid"], "summary": follow_up["summary"],
             "mesh": "t_j=tan(pi*j/(2*N))/(sigma+tan(pi*j/(2*N))) for j=1..N-1, plus exact endpoints",
             "scope": "fresh diagnostic grid, final holdout was not opened again"}
-    review.mkdir()
-    identifier, packet = ledger.review_packet(study["question"], study["claim"], material)
-    request = {"id": identifier, "packet": packet}
-    ticket.write_text(canonical(request), encoding="utf-8")
+    if ticket.is_file():
+        request = from_json(ticket.read_bytes())
+        records = ledger.records(study["question"])
+        pending = next((row for row in records
+                        if row["kind"] == "review_packet" and row["id"] == request["id"]), None)
+        if (pending is None or pending["claim"] != study["claim"]
+                or pending["packet_sha256"] != identity(request["packet"])
+                or request["packet"]["material"] != material):
+            raise SystemExit("prepared review packet differs from the frozen public summary")
+        if args.send and any(row["kind"] == "verified_review" and row["packet"] == request["id"] for row in records):
+            raise SystemExit("prepared review packet has already been consumed")
+    else:
+        review.mkdir()
+        identifier, packet = ledger.review_packet(study["question"], study["claim"], material)
+        request = {"id": identifier, "packet": packet}
+        ticket.write_text(canonical(request), encoding="utf-8")
     prompt = ("Independently review this public synthetic Gaussian flow matching claim. Use only the supplied "
               "packet, no tools. Return one plain JSON object with keys nonce, correctness, novelty, significance, "
               "reproducibility, publication_readiness, alternatives, disposition. Echo the exact packet nonce. "
               "Disposition must be ACCEPT, REVISE, or REJECT.\n"
-              + canonical(packet))
+              + canonical(request["packet"]))
     (review / "prompt.txt").write_text(prompt, encoding="utf-8")
     if not args.send:
-        print(canonical({"request": identifier, "state": "PREPARED"}))
+        print(canonical({"request": request["id"], "state": "PREPARED"}))
         return
     tool = shutil.which("codex")
     if tool is None:
         raise SystemExit("native Codex CLI not available")
     trace = review / "trace.jsonl"
     with (tempfile.TemporaryDirectory(prefix="ri-standalone-review-") as fixture,
-          trace.open("wb") as out, (review / "stderr.txt").open("wb") as err):
+          trace.open("xb") as out, (review / "stderr.txt").open("xb") as err):
         subprocess.run([tool, "-a", "never", "exec", "-c", 'approval_policy="never"',
                         "--disable", "shell_tool", "--disable", "multi_agent_v2", "-c", 'web_search="disabled"',
                         "-c", "project_doc_max_bytes=0",
