@@ -148,14 +148,20 @@ class Discovery:
                 if len(existing) == 1 and existing[0]["id"] == identifier:
                     return identifier
                 raise RIError("research plan or trial already has a frozen binding")
+            if db.execute("""SELECT 1 FROM discovery_records WHERE question=?
+                AND kind IN ('plan_retirement','assessment') AND json_extract(payload,'$.plan')=?""",
+                          (question, plan)).fetchone():
+                raise RIError("research plan has already been retired or assessed")
+            if entry["cost_ms"] < inputs.protocol.timeout_seconds * 1000:
+                raise RIError("research plan cost must cover the frozen attempt reservation")
             if db.execute("SELECT 1 FROM campaign_runs WHERE trial=?", (trial,)).fetchone():
                 raise RIError("trial must be bound before execution")
             db.execute("INSERT INTO discovery_records VALUES (?, ?, ?, ?)",
                        (identifier, question, "trial_binding", canonical(payload)))
         return identifier
 
-    def next_plan(self, question: str, remaining_ms: int) -> dict[str, Any] | None:
-        ready = [row for row in self.plan_states(question) if row["state"] == "PENDING"
+    def next_plan(self, question: str, remaining_ms: int, *, bound: bool = False) -> dict[str, Any] | None:
+        ready = [row for row in self.plan_states(question) if row["state"] == ("BOUND" if bound else "PENDING")
                  and row["cost_ms"] <= remaining_ms]
         return max(ready, default=None, key=lambda row: (
             row["expected_information"] * row["research_value"] / row["cost_ms"], row["id"]))
@@ -179,7 +185,8 @@ class Discovery:
                     current["state"] = "RETIRED"
                 elif binding is not None:
                     run = db.execute("""SELECT r.id, r.expires, s.disposition FROM campaign_runs r
-                        LEFT JOIN campaign_settlements s ON s.run=r.id WHERE r.trial=? ORDER BY r.generation DESC
+                        LEFT JOIN campaign_settlements s ON s.run=r.id WHERE r.trial=? AND r.mode='search'
+                        ORDER BY r.generation DESC
                         LIMIT 1""", (binding["trial"],)).fetchone()
                     current.update(state="BOUND", trial=binding["trial"])
                     if run is not None:
@@ -198,8 +205,46 @@ class Discovery:
         if (opposition["hypothesis"] != entry["hypothesis"] or opposition["verdict"] != "OPPOSES"
                 or opposition["qualification"] != "PROTOCOL_VERIFIED"):
             raise RIError("retirement requires qualified opposition to the plan hypothesis")
-        return self._add(question, "plan_retirement", {"plan": plan, "assessment": evidence,
-                                                        "reason": required(reason)})
+        payload = {"plan": plan, "assessment": evidence, "reason": required(reason)}
+        identifier = identity(["discovery-v1", question, "plan_retirement", payload])
+        with self.ledger.transaction() as db:
+            if db.execute("""SELECT 1 FROM discovery_records b JOIN campaign_runs r
+                ON r.trial=json_extract(b.payload,'$.trial') LEFT JOIN campaign_settlements s ON s.run=r.id
+                WHERE b.question=? AND b.kind='trial_binding' AND json_extract(b.payload,'$.plan')=?
+                AND s.run IS NULL AND r.expires>?""", (question, plan, self.ledger.clock())).fetchone():
+                raise RIError("cannot retire a research plan with a live attempt")
+            db.execute("INSERT INTO discovery_records VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                       (identifier, question, "plan_retirement", canonical(payload)))
+        return identifier
+
+    def advance(self, question: str, plan: str, worker: str, key: bytes, evaluator_digest: str,
+                *, retry_expired: bool = False) -> dict[str, Any]:
+        """Advance one operator-approved plan using only its existing campaign lease."""
+        from .campaign_runner import execute, recover
+
+        state = next((entry for entry in self.plan_states(question) if entry["id"] == plan), None)
+        if state is None or state["state"] in {"PENDING", "RETIRED"}:
+            raise RIError("research plan must have an active trial binding")
+        if state["state"] == "ASSESSED":
+            return state
+        campaigns = Campaigns(self.ledger)
+        trial = state["trial"]
+        if campaigns.inputs(trial).hashes["evaluator"] != evaluator_digest:
+            raise RIError("explicit trusted evaluator digest does not match the campaign")
+        if state["state"] == "BOUND":
+            result = execute(campaigns, trial, worker, key, evaluator_digest)
+        else:
+            result = recover(campaigns, state["run"], key)
+            retryable = {"PENDING_RUN_JOURNAL", "PARTIAL_AUTHENTICATED_SAMPLES", "LATE_EVIDENCE_ONLY", "RETRYABLE"}
+            if retry_expired and state["state"] == "RECOVERY_REQUIRED" and result["disposition"] in retryable:
+                result = execute(campaigns, trial, worker, key, evaluator_digest)
+        if result["disposition"] in {"PENDING_RUN_JOURNAL", "PARTIAL_AUTHENTICATED_SAMPLES", "RETRYABLE"}:
+            return {**result, "plan": plan, "trial": trial, "state": "RECOVERY_REQUIRED"
+                    if result["disposition"] == "RETRYABLE" else state["state"]}
+        observation_id = self.observe_run(question, trial, result["run"], key, "Authenticated campaign result")
+        observation = self._find(question, observation_id, "observation")
+        return {**result, "plan": plan, "trial": trial, "state": "AWAITING_ASSESSMENT",
+                "observation": observation_id, "scientific_verdict": _scientific_verdict(state["validation"], observation)}
 
     def assess(self, question: str, plan: str, verdict: str, analysis: str, evidence: list[str]) -> str:
         entry = self._find(question, plan, "plan")
@@ -213,17 +258,7 @@ class Discovery:
         if binding is not None:
             if len(verified) != 1 or verified[0]["trial"] != binding["trial"]:
                 raise RIError("assessment requires the exact preregistered trial receipt")
-            observation = verified[0]
-            effects = observation["signed_effect"]
-            expected = "INVALID"
-            if observation["disposition"] in {"PROMOTED", "RECORDED", "EVALUATED_ONLY", "REPRODUCED"} and effects:
-                rules = binding["validation"]
-                if effects["min"] >= rules["support_at_least"]:
-                    expected = "SUPPORTS"
-                elif effects["max"] <= rules["oppose_at_most"]:
-                    expected = "OPPOSES"
-                else:
-                    expected = "INCONCLUSIVE"
+            expected = _scientific_verdict(binding["validation"], verified[0])
             if verdict != expected:
                 raise RIError(f"frozen scientific validation yields {expected}")
             qualification = "EXECUTION_INVALID" if expected == "INVALID" else "PROTOCOL_VERIFIED"
@@ -373,3 +408,14 @@ class Discovery:
             db.execute("INSERT INTO discovery_records VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
                        (identifier, question, kind, canonical(payload)))
         return identifier
+
+
+def _scientific_verdict(rules: dict[str, Any], observation: dict[str, Any]) -> str:
+    effects = observation["signed_effect"]
+    if observation["disposition"] not in {"PROMOTED", "RECORDED", "EVALUATED_ONLY", "REPRODUCED"} or not effects:
+        return "INVALID"
+    if effects["min"] >= rules["support_at_least"]:
+        return "SUPPORTS"
+    if effects["max"] <= rules["oppose_at_most"]:
+        return "OPPOSES"
+    return "INCONCLUSIVE"

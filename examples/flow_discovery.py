@@ -13,7 +13,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from flow_candidates import ANGLE, HALF_BLEND, INVALID, UNIFORM  # noqa: E402
 from ri.campaign import Campaigns, DataPurpose, Sensitivity  # noqa: E402
-from ri.campaign_runner import execute  # noqa: E402
 from ri.contracts import Protocol, canonical, digest, from_json  # noqa: E402
 from ri.discovery import Discovery, LiteratureEvidence, ResearchPlan, ValidationContract  # noqa: E402
 from ri.engineering import git  # noqa: E402
@@ -108,15 +107,15 @@ def main() -> None:
             discovery.bind_trial(question, experiment, trial)
             if phase == "final_holdout":
                 campaign.authorize_final(trial, key)
-            result = execute(campaign, trial, "gaussian-study-operator", key, digest(evaluator))
+            advanced = discovery.advance(question, experiment, "gaussian-study-operator", key, digest(evaluator))
+            result = {field: advanced[field] for field in
+                      ("run", "charged_ms", "receipt", "decision", "disposition", "receipt_synced_file_mtime")}
             feedback = campaign.research_feedback(trial, result["run"], key)
         finally:
             if not git(candidate_tree, "status", "--porcelain"):
                 git(repo, "worktree", "remove", str(candidate_tree))
-        observation = discovery.observe_run(question, trial, result["run"], key,
-                                            f"{phase}/{label}: {feedback['outcome']} {result['decision']}")
-        verdict = {"PROMOTE": "SUPPORTS", "FALSIFIED": "OPPOSES",
-                   "INVALID": "INVALID"}.get(result["decision"], "INCONCLUSIVE")
+        observation = advanced["observation"]
+        verdict = advanced["scientific_verdict"]
         assessment = discovery.assess(question, experiment, verdict,
                                       f"{label}, {phase}: {feedback['signed_effect']}", [theory, observation])
         report = {"phase": phase, "proposal": label, "candidate_commit": revision, "assessment": assessment,

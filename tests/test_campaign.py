@@ -20,6 +20,80 @@ from ri.runner import measure_campaign
 
 
 class CampaignTests(unittest.TestCase):
+    def test_research_workflow_ranks_bound_plans_and_resumes_same_run(self):
+        from ri import campaign_runner
+
+        with self.ledger.transaction(write=False) as db:
+            question = db.execute("SELECT question FROM hypotheses WHERE id=?", (self.hypothesis,)).fetchone()[0]
+        alternative = self.ledger.hypothesis(question, "Alternative score mechanism", "Decline", "Other mechanism")
+        alternative_campaign = self.campaigns.create(
+            alternative, self.protocol, evaluator=self.evaluator, dataset=b"0", initial=self.initial,
+            budget_ms=4000, deadline=2000, key=self.key)
+        study = Discovery(self.ledger)
+
+        def plan(hypothesis, label, information):
+            return study.plan(question, ResearchPlan(hypothesis, label, "Paired score margin", "pilot",
+                                                     information, .9, 2000),
+                              validation=ValidationContract("score", 2, -2))
+
+        first = plan(self.hypothesis, "Probe the leading intervention", .9)
+        second = plan(alternative, "Probe the rival mechanism", .6)
+        trial = self.propose(4)
+        rival = self.propose(-4, alternative_campaign)
+        study.bind_trial(question, first, trial)
+        study.bind_trial(question, second, rival)
+        self.assertIsNone(study.next_plan(question, 1999, bound=True))
+        self.assertEqual(study.next_plan(question, 2000, bound=True)["id"], first)
+
+        class Interrupted(RuntimeError):
+            pass
+
+        with patch.object(campaign_runner, "_finalize_samples", side_effect=Interrupted):
+            with self.assertRaises(Interrupted):
+                study.advance(question, first, "operator", self.key, digest(self.evaluator))
+        run = self.campaigns.status(self.campaign)["history"][0]["run"]
+        reopened = Discovery(self.ledger)
+        result = reopened.advance(question, first, "operator", self.key, digest(self.evaluator))
+        self.assertEqual(result["run"], run)
+        self.assertEqual(result["scientific_verdict"], "SUPPORTS")
+        self.assertEqual(len(self.campaigns.status(self.campaign)["history"]), 1)
+        reopened.assess(question, first, "SUPPORTS", "The preregistered margin passed", [result["observation"]])
+        self.assertEqual(reopened.next_plan(question, 2000, bound=True)["id"], second)
+
+        result = reopened.advance(question, second, "operator", self.key, digest(self.evaluator))
+        opposing = reopened.assess(question, second, "OPPOSES", "The candidate reduced the paired score",
+                                  [result["observation"]])
+        disproven = plan(alternative, "Repeat the contradicted intervention", .8)
+        disproven_trial = self.propose(-3, alternative_campaign)
+        reopened.bind_trial(question, disproven, disproven_trial)
+        reopened.retire_plan(question, disproven, opposing, "Qualified counterevidence")
+        self.assertIsNone(reopened.next_plan(question, 2000, bound=True))
+        with self.assertRaisesRegex(RIError, "retired"):
+            self.acquire(disproven_trial)
+        follow_up = plan(self.hypothesis, "Test a larger effect after observing the control", .7)
+        self.assertEqual(reopened.next_plan(question, 2000)["id"], follow_up)
+
+    def test_research_workflow_preserves_partial_run_and_fences_replacement(self):
+        with self.ledger.transaction(write=False) as db:
+            question = db.execute("SELECT question FROM hypotheses WHERE id=?", (self.hypothesis,)).fetchone()[0]
+        study = Discovery(self.ledger)
+        trial = self.propose(4)
+        plan = study.plan(question, ResearchPlan(self.hypothesis, "Test dose", "Score", "pilot", .9, .9, 2000),
+                          validation=ValidationContract("score", 2, -2))
+        study.bind_trial(question, plan, trial)
+        original = self.acquire(trial)
+        digest_value = digest(self.evaluator)
+        waiting = study.advance(question, plan, "operator", self.key, digest_value, retry_expired=True)
+        self.assertEqual((waiting["state"], waiting["run"]), ("RUNNING", original.run))
+        self.now += 8
+        pending = study.advance(question, plan, "operator", self.key, digest_value)
+        self.assertEqual((pending["state"], pending["run"]), ("RECOVERY_REQUIRED", original.run))
+        replacement = study.advance(question, plan, "operator", self.key, digest_value, retry_expired=True)
+        self.assertNotEqual(replacement["run"], original.run)
+        self.assertEqual(replacement["scientific_verdict"], "SUPPORTS")
+        self.assertEqual([item["disposition"] for item in self.campaigns.status(self.campaign)["history"]],
+                         ["EXPIRED", "PROMOTED"])
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

@@ -141,6 +141,7 @@ def parser() -> argparse.ArgumentParser:
     next_step = research.add_parser("next", help="rank affordable pending experiments")
     next_step.add_argument("question")
     next_step.add_argument("--remaining-ms", type=int, required=True)
+    next_step.add_argument("--bound", action="store_true", help="rank existing trials ready for execution")
     plans = research.add_parser("plans", help="show research plans with their bound trial and recovery status")
     plans.add_argument("question")
     plan = research.add_parser("plan", help="preregister a research plan and signed-effect thresholds")
@@ -155,6 +156,18 @@ def parser() -> argparse.ArgumentParser:
     bind_plan.add_argument("question")
     bind_plan.add_argument("plan")
     bind_plan.add_argument("trial")
+    advance_plan = research.add_parser("advance", help="execute or recover the exact bound trial")
+    advance_plan.add_argument("question")
+    advance_plan.add_argument("plan")
+    advance_plan.add_argument("--worker", required=True)
+    advance_plan.add_argument("--key", type=Path, required=True)
+    advance_plan.add_argument("--trusted-evaluator-sha256", required=True)
+    advance_plan.add_argument("--retry-expired", action="store_true", help="start a permitted replacement attempt")
+    retire_plan = research.add_parser("retire", help="retire a plan after qualified counterevidence")
+    retire_plan.add_argument("question")
+    retire_plan.add_argument("plan")
+    retire_plan.add_argument("--assessment", required=True)
+    retire_plan.add_argument("--reason", required=True)
     observe_run = research.add_parser("observe-run", help="register an authenticated run receipt")
     observe_run.add_argument("question")
     observe_run.add_argument("trial")
@@ -221,7 +234,7 @@ def dispatch_discovery(ledger: Ledger, args: argparse.Namespace) -> object:
         case "plans":
             return research.plan_states(question)
         case "next":
-            return research.next_plan(question, args.remaining_ms)
+            return research.next_plan(question, args.remaining_ms, bound=args.bound)
         case "plan":
             plan = ResearchPlan(args.hypothesis, args.task, args.discriminator, args.fidelity,
                                 args.expected_information, args.research_value, args.cost_ms)
@@ -229,6 +242,11 @@ def dispatch_discovery(ledger: Ledger, args: argparse.Namespace) -> object:
             return {"id": research.plan(question, plan, validation=validation)}
         case "bind-trial":
             return {"id": research.bind_trial(question, args.plan, args.trial)}
+        case "advance":
+            return research.advance(question, args.plan, args.worker, read_artifact(args.key),
+                                    args.trusted_evaluator_sha256, retry_expired=args.retry_expired)
+        case "retire":
+            return {"id": research.retire_plan(question, args.plan, args.assessment, args.reason)}
         case "observe-run":
             return {"id": research.observe_run(question, args.trial, args.run, read_artifact(args.key),
                                                args.description)}

@@ -409,6 +409,12 @@ class Campaigns:
             proposal = self._get_trial(db, trial)
             row = self._get_campaign(db, proposal["campaign"])
             self._authority(row, key)
+            if reproduce is None and has_table(db, "discovery_records") and db.execute("""SELECT 1
+                FROM discovery_records b JOIN discovery_records r ON r.question=b.question
+                AND json_extract(r.payload,'$.plan')=json_extract(b.payload,'$.plan')
+                WHERE b.kind='trial_binding' AND r.kind='plan_retirement' AND json_extract(b.payload,'$.trial')=?""",
+                    (trial,)).fetchone():
+                raise RIError("research plan for this trial is retired")
             self._verify_engineering(db, row, proposal, key, execution)
             if execution.get("contract") != row["execution_contract"]:
                 raise RIError("runner implementation differs from the frozen evaluation contract")
