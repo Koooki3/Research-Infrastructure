@@ -74,7 +74,9 @@ def read_trace(path: Path, mode: str, journal: Path) -> tuple[dict, list[str], b
             continue
         if kind == "agent_message":
             if stage == "item.completed":
-                messages.append(json.loads(item["text"]))
+                text = item["text"].strip()
+                if messages or text.startswith("{"):
+                    messages.append(json.loads(text))
             continue
         if (mode != "native" or kind != "mcp_tool_call" or item["server"] != SERVER or item["tool"] != "probe"):
             raise ValueError("evaluation trace used a tool outside its fixture")
@@ -250,7 +252,8 @@ def run(work: Path, model: str) -> None:
                     server = Path(__file__).with_name("science_probe.py").resolve()
                     command += ["-c", f"mcp_servers.{SERVER}.command={json.dumps(sys.executable)}",
                                 "-c", f"mcp_servers.{SERVER}.args={json.dumps([str(server), str(journal)])}",
-                                "-c", f"mcp_servers.{SERVER}.required=true"]
+                                "-c", f"mcp_servers.{SERVER}.required=true",
+                                "-c", f'mcp_servers.{SERVER}.tools.probe.approval_mode="approve"']
                 with log.open("xb") as out, log.with_suffix(".stderr").open("xb") as err:
                     subprocess.run([*command, "-"], cwd=fixture, input=prompt,
                                    stdout=out, stderr=err, check=True, timeout=design["timeout_seconds"])
@@ -301,6 +304,7 @@ def check() -> None:
         if not json.loads(restarted.stdout.splitlines()[-1])["result"]["isError"] or measurements(journal) != issued:
             raise SystemExit("service restart restored a consumed probe budget")
         run_start = {"type": "thread.started", "thread_id": "offline-control"}
+        progress = {"type": "item.completed", "item": {"type": "agent_message", "text": "I will measure the first case."}}
         entries = []
         for record in issued:
             item = {"type": "mcp_tool_call", "id": str(record["sequence"]), "server": SERVER, "tool": "probe",
@@ -314,7 +318,7 @@ def check() -> None:
         finish = {"type": "turn.completed", "usage": {"input_tokens": 42, "output_tokens": 22}}
 
         def replay_trace(tool_events: list[dict], *, complete: bool = True) -> tuple[dict, list[str], bool, dict]:
-            lines = [run_start, *tool_events, response, *([finish] if complete else [])]
+            lines = [run_start, progress, *tool_events, response, *([finish] if complete else [])]
             trace.write_text("\n".join(map(json.dumps, lines)), encoding="utf-8")
             return read_trace(trace, "native", journal)
 

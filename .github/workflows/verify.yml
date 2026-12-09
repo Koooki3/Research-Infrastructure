@@ -38,7 +38,21 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      - name: Install the pinned Bubblewrap provider
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libcap-dev meson ninja-build pkg-config
+          work="$RUNNER_TEMP/ri-bubblewrap"
+          mkdir "$work"
+          cd "$work"
+          curl --fail --silent --show-error --location --output bubblewrap.tar.xz \
+            https://github.com/containers/bubblewrap/releases/download/v0.11.0/bubblewrap-0.11.0.tar.xz
+          printf '%s\n' '988fd6b232dafa04b8b8198723efeaccdb3c6aa9c1c7936219d5791a8b7a8646  bubblewrap.tar.xz' \
+            | sha256sum --check
+          tar -xf bubblewrap.tar.xz
+          meson setup build bubblewrap-0.11.0 -Dtests=false -Dman=disabled -Dbash_completion=disabled -Dzsh_completion=disabled
+          meson compile -C build
+          sudo install -m 0755 build/bwrap /usr/bin/bwrap
       - run: python evaluation/fetch_ei.py
       - run: python evaluation/verify_git_isolation.py
       - run: python evaluation/science_quality.py
