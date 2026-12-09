@@ -14,8 +14,14 @@ MUTATIONS = {
                         "if False:", "test_budget_applies_across_concurrent_distinct_trials"),
     "incumbent-cas": ("ri/campaign.py", 'if not self._matches_incumbent(db, row, proposal):\n            return "STALE_INCUMBENT"',
                       'if False:\n            return "STALE_INCUMBENT"', "test_lease_replay_and_compare_and_swap"),
-    "final-authority": ("ri/campaign.py", "if authorization is None or reproduce is not None:",
-                        "if reproduce is not None:", "test_final_access_cannot_be_restored"),
+    "final-authority": ("ri/campaign.py",
+                        'if authorization is None or reproduce is not None:\n'
+                        '                    raise RIError("final evaluation authorization is missing or already consumed")\n'
+                        '                if self._reserved_final_overlap(',
+                        'if reproduce is not None:\n'
+                        '                    raise RIError("final evaluation authorization is missing or already consumed")\n'
+                        '                if authorization is not None and self._reserved_final_overlap(',
+                        "test_final_access_cannot_be_restored"),
     "final-overlap": ("ri/campaign.py", "return first[0] == second[0] and not set(first[1]).isdisjoint(second[1])",
                       "return first == second", "test_final_holdout_blocks_partial_seed_reuse"),
     "hypothesis-binding": ("ri/discovery.py", 'if campaign["hypothesis"] != entry["hypothesis"]:',
