@@ -157,6 +157,59 @@ class TestF86AndF87MinimalClosure(unittest.TestCase):
             with self.assertRaisesRegex(RIError, "invalid lifecycle or evidence status"):
                 replay_research_package(pkg_red)
 
+    def test_f88_replay_canonical_fields_duplicate_props_and_narrative_bounds(self) -> None:
+        """F88: Replay verifies canonical shared fields, rejects duplicate propositions and false prose review flags."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ledger, _c, discovery, _key, q, _h, aid, prop = self._build_verified_question(root)
+            discovery.claim(q, "a", "Original bounded claim", "toy", [aid], [], proposition=prop)
+            pkg = root / "pkg_f88"
+            export_research_package(
+                ledger, q, pkg, audience="public", public_only=True,
+                package_mode="CHECKSUM_VERIFIED_PACKAGE", approve_public_metadata=True,
+            )
+            mf_path = pkg / "manifest.json"
+            orig = json.loads(mf_path.read_text(encoding="utf-8"))
+
+            def write_tampered(mutator) -> None:
+                cand = json.loads(json.dumps(orig))
+                mutator(cand)
+                cand["bundle_sha256"] = digest(canonical(cand["bundle"]).encode())
+                mf_path.write_text(json.dumps(cand, indent=2, sort_keys=True), encoding="utf-8")
+
+            # 1. Tampered claim statement/scope
+            write_tampered(lambda m: m["bundle"]["active_claims"][0].update(statement="TAMPERED", scope="ALL"))
+            with self.assertRaisesRegex(RIError, "claim fields disagree"):
+                replay_research_package(pkg)
+
+            # 2. Tampered proposition threshold
+            write_tampered(lambda m: m["bundle"]["propositions"][0].update(min_effect=999.0))
+            with self.assertRaisesRegex(RIError, "proposition fields disagree"):
+                replay_research_package(pkg)
+
+            # 3. Duplicate proposition ID
+            write_tampered(lambda m: m["bundle"]["propositions"].append(dict(m["bundle"]["propositions"][0])))
+            with self.assertRaisesRegex(RIError, "duplicate proposition"):
+                replay_research_package(pkg)
+
+            # 4. Falsely marking unreviewed prose as reviewed or scientifically uncontested
+            write_tampered(lambda m: m["bundle"]["active_claims"][0]["lifecycle"].update(narrative_reviewed=True))
+            with self.assertRaisesRegex(RIError, "falsely marks unreviewed prose as reviewed"):
+                replay_research_package(pkg)
+
+            write_tampered(lambda m: m["bundle"]["active_claims"][0]["lifecycle"].update(scientifically_uncontested=True))
+            with self.assertRaisesRegex(RIError, "falsely marks unreviewed prose as scientifically_uncontested"):
+                replay_research_package(pkg)
+
+            # 5. Legacy package compatibility (optional v0.5.4 fields omitted still replays cleanly)
+            def strip_v054_optional(m) -> None:
+                lc = m["bundle"]["active_claims"][0]["lifecycle"]
+                for k in ("narrative_reviewed", "qualification_scope", "proposition_evidence_uncontested"):
+                    lc.pop(k, None)
+            write_tampered(strip_v054_optional)
+            rep_legacy = replay_research_package(pkg)
+            self.assertEqual(rep_legacy["capability"], "SCORE_REPLAY_VERIFIED")
+
 
 if __name__ == "__main__":
     unittest.main()

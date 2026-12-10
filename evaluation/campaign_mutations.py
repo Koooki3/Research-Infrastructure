@@ -156,6 +156,13 @@ MUTATIONS = {
                                        '        raise RIError("manifest bundle claim set disagrees with records.json")',
                                        "test_v054_f86_f87.py",
                                        "test_f87_replay_bidirectional_completeness_redaction_and_coverage"),
+    "f88-replay-canonical-fields-and-dups": ("ri/report.py",
+                                             'if canonical(claim_raw) != canonical(by_id[cid]):\n'
+                                             '            raise RIError(f"manifest bundle claim fields disagree with records.json: {cid}")',
+                                             'if False:\n'
+                                             '            raise RIError(f"manifest bundle claim fields disagree with records.json: {cid}")',
+                                             "test_v054_f86_f87.py",
+                                             "test_f88_replay_canonical_fields_duplicate_props_and_narrative_bounds"),
 }
 
 

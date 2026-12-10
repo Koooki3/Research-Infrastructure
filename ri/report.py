@@ -561,10 +561,18 @@ def replay_research_package(package_dir: Path, *, expected_manifest_sha256: str 
     valid_claim_lifecycles = {"ACTIVE", "CONTESTED", "SUPERSEDED"}
     valid_claim_ev = {"PROTOCOL_SUPPORTED", "CONTESTED", "UNBOUND_PROSE_OBSERVED", "PROVISIONAL"}
 
-    bundle_props = {prop["id"]: prop for prop in bundle.get("propositions", [])}
+    bundle_props: dict[str, dict[str, Any]] = {}
+    for prop in bundle.get("propositions", []):
+        pid = prop["id"]
+        if pid in bundle_props:
+            raise RIError(f"duplicate proposition in manifest bundle: {pid}")
+        bundle_props[pid] = prop
     if set(bundle_props) != set(derived_props):
         raise RIError("manifest bundle proposition set disagrees with records.json")
     for pid, prop in bundle_props.items():
+        prop_raw = {k: v for k, v in prop.items() if k != "current_state"}
+        if canonical(prop_raw) != canonical(by_id[pid]):
+            raise RIError(f"manifest bundle proposition fields disagree with records.json: {pid}")
         cur_st = prop.get("current_state", {})
         b_ev = cur_st.get("current_evidence_status")
         if b_ev not in valid_prop_statuses:
@@ -589,6 +597,9 @@ def replay_research_package(package_dir: Path, *, expected_manifest_sha256: str 
         raise RIError("manifest bundle claim set disagrees with records.json")
     expected_bucket = {"ACTIVE": "active_claims", "CONTESTED": "contested_claims", "SUPERSEDED": "superseded_claims"}
     for cid, (bucket, claim) in bundle_claims.items():
+        claim_raw = {k: v for k, v in claim.items() if k != "lifecycle"}
+        if canonical(claim_raw) != canonical(by_id[cid]):
+            raise RIError(f"manifest bundle claim fields disagree with records.json: {cid}")
         lc = claim.get("lifecycle", {})
         b_status = lc.get("status")
         b_ev = lc.get("current_evidence_status")
@@ -596,6 +607,14 @@ def replay_research_package(package_dir: Path, *, expected_manifest_sha256: str 
             raise RIError(f"manifest bundle claim has invalid lifecycle or evidence status: {cid}")
         if expected_bucket[str(b_status)] != bucket:
             raise RIError(f"manifest bundle claim bucket disagrees with lifecycle status: {cid}")
+        # F86/F88: unreviewed free-text prose cannot be marked reviewed or scientifically uncontested in bundle.
+        if lc.get("narrative_reviewed") is True:
+            raise RIError(f"manifest bundle claim falsely marks unreviewed prose as reviewed: {cid}")
+        if lc.get("scientifically_uncontested") is True:
+            raise RIError(f"manifest bundle claim falsely marks unreviewed prose as scientifically_uncontested: {cid}")
+        if ("narrative_qualification" in lc
+                and lc["narrative_qualification"] != by_id[cid].get("narrative_qualification", "UNREVIEWED_PROSE")):
+            raise RIError(f"manifest bundle claim narrative_qualification disagrees with records.json: {cid}")
         d_st = derived_claims[cid]
         if redacted_count == 0:
             if (b_status != d_st["status"]
@@ -606,6 +625,8 @@ def replay_research_package(package_dir: Path, *, expected_manifest_sha256: str 
             if ("proposition_evidence_uncontested" in lc
                     and bool(lc["proposition_evidence_uncontested"]) != d_st["proposition_evidence_uncontested"]):
                 raise RIError(f"manifest bundle claim proposition_evidence_uncontested disagrees with records.json: {cid}")
+            if "qualification_scope" in lc and lc["qualification_scope"] != d_st["qualification_scope"]:
+                raise RIError(f"manifest bundle claim qualification_scope disagrees with records.json: {cid}")
         else:
             if d_st["status"] == "SUPERSEDED" and b_status != "SUPERSEDED":
                 raise RIError(f"manifest bundle claim understates visible supersession: {cid}")
@@ -613,6 +634,10 @@ def replay_research_package(package_dir: Path, *, expected_manifest_sha256: str 
                 raise RIError(f"manifest bundle claim understates visible contestation: {cid}")
             if d_st["current_evidence_status"] == "CONTESTED" and b_ev == "PROTOCOL_SUPPORTED":
                 raise RIError(f"manifest bundle claim understates visible evidence contestation: {cid}")
+            if ("proposition_evidence_uncontested" in lc
+                    and not d_st["proposition_evidence_uncontested"]
+                    and bool(lc["proposition_evidence_uncontested"])):
+                raise RIError(f"manifest bundle claim overstates visible proposition_evidence_uncontested: {cid}")
 
     is_redacted = redacted_count > 0
     return {
