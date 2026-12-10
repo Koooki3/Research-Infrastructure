@@ -576,7 +576,26 @@ class Discovery:
             return self._proposition_states_from_records(self._records_in_tx(db, question))
 
     @staticmethod
-    def _proposition_states_from_records(records: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    def _index_verified_oppositions(records: list[dict[str, Any]]) -> tuple[dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]]]:
+        by_id: dict[str, dict[str, Any]] = {}
+        opps_by_hyp: dict[str, list[dict[str, Any]]] = {}
+        for rec in records:
+            by_id[rec["id"]] = rec
+            if (rec["kind"] == "assessment" and rec["verdict"] == "OPPOSES"
+                    and rec["qualification"] == "PROTOCOL_VERIFIED"):
+                opps_by_hyp.setdefault(rec["hypothesis"], []).append(rec)
+        for opps in opps_by_hyp.values():
+            opps.sort(key=lambda item: str(item["id"]))
+        return by_id, opps_by_hyp
+
+    @staticmethod
+    def _proposition_states_from_records(
+        records: list[dict[str, Any]], *,
+        by_id: dict[str, dict[str, Any]] | None = None,
+        opps_by_hyp: dict[str, list[dict[str, Any]]] | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        if by_id is None or opps_by_hyp is None:
+            by_id, opps_by_hyp = Discovery._index_verified_oppositions(records)
         states: dict[str, dict[str, Any]] = {}
         for prop in (r for r in records if r["kind"] == "proposition"):
             pid = prop["id"]
@@ -588,6 +607,7 @@ class Discovery:
             direct_opps, related_opps, unresolved_app = Discovery._classify_oppositions(
                 records, hyp, metric_contract=prop_mc,
                 baseline=prop.get("baseline"), candidate=prop.get("candidate"),
+                by_id=by_id, opp_records=opps_by_hyp.get(hyp, []),
             )
             ack = set(prop.get("opposes", []))
             new_opps = sorted(set(direct_opps) - ack)
@@ -619,9 +639,12 @@ class Discovery:
         if not supports or set(supports) & set(opposes):
             raise RIError("claim requires non-overlapping evidence references and positive support")
         records = self.records(question)
+        by_id = {r["id"]: r for r in records}
         assessments = []
         for identifier, verdict in [(item, "SUPPORTS") for item in supports] + [(item, "OPPOSES") for item in opposes]:
-            record = self._find(question, identifier, "assessment")
+            record = by_id.get(identifier)
+            if record is None or record["kind"] != "assessment":
+                raise RIError("unknown assessment for this research question")
             if record["verdict"] != verdict:
                 raise RIError("claim reference contradicts its evidence role")
             assessments.append(record)
@@ -630,7 +653,9 @@ class Discovery:
                                  and all(item["qualification"] == "PROTOCOL_VERIFIED" for item in assessments))
         prop_record: dict[str, Any] | None = None
         if proposition is not None:
-            prop_record = self._find(question, proposition, "proposition")
+            prop_record = by_id.get(proposition)
+            if prop_record is None or prop_record["kind"] != "proposition":
+                raise RIError("unknown proposition for this research question")
             if (len(hypotheses) != 1 or prop_record["hypothesis"] != next(iter(hypotheses))
                     or set(prop_record["supports"]) != set(supports)
                     or not set(prop_record["opposes"]).issubset(set(opposes))):
@@ -947,12 +972,21 @@ class Discovery:
             return self._claim_states_from_records(self._records_in_tx(db, question))
 
     @staticmethod
-    def _claim_states_from_records(records: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    def _claim_states_from_records(
+        records: list[dict[str, Any]], *,
+        prop_states: dict[str, dict[str, Any]] | None = None,
+        by_id: dict[str, dict[str, Any]] | None = None,
+        opps_by_hyp: dict[str, list[dict[str, Any]]] | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        if by_id is None or opps_by_hyp is None:
+            by_id, opps_by_hyp = Discovery._index_verified_oppositions(records)
         claims = [r for r in records if r["kind"] == "claim"]
         revisions = [r for r in records if r["kind"] == "claim_revision"]
         counterexamples = [r for r in records if r["kind"] == "counterexample"]
-        by_id = {r["id"]: r for r in records}
-        prop_states = Discovery._proposition_states_from_records(records)
+        if prop_states is None:
+            prop_states = Discovery._proposition_states_from_records(
+                records, by_id=by_id, opps_by_hyp=opps_by_hyp,
+            )
         superseded_by: dict[str, list[str]] = {c["id"]: [] for c in claims}
         inherited_unresolved: dict[str, set[str]] = {c["id"]: set() for c in claims}
         direct_ce: dict[str, set[str]] = {c["id"]: set() for c in claims}
@@ -972,8 +1006,8 @@ class Discovery:
         states: dict[str, dict[str, Any]] = {}
         for claim in claims:
             cid = claim["id"]
-            assessments = [r for r in records if r["kind"] == "assessment"
-                           and r["id"] in (*claim["supports"], *claim["opposes"])]
+            assessments = [by_id[aid] for aid in (*claim["supports"], *claim["opposes"])
+                           if aid in by_id and by_id[aid]["kind"] == "assessment"]
             hypotheses = {r["hypothesis"] for r in assessments}
             prop_id = claim.get("proposition")
             prop_rec = by_id.get(prop_id) if isinstance(prop_id, str) else None
@@ -984,6 +1018,7 @@ class Discovery:
                 mc, base, cand = Discovery._target_scope_for_claim(records, prop_rec, assessments)
                 direct_opps, related_opps, _ = Discovery._classify_oppositions(
                     records, hyp, metric_contract=mc, baseline=base, candidate=cand,
+                    by_id=by_id, opp_records=opps_by_hyp.get(hyp, []),
                 )
             unaddressed = sorted(set(direct_opps) - set(claim["opposes"]))
             unresolved = sorted((direct_ce[cid] | inherited_unresolved[cid]) - resolved_by_rev[cid])
@@ -1041,8 +1076,13 @@ class Discovery:
         if not Campaigns._is_question_public(db, question):
             raise RIError("question is not approved for public export")
         all_records = self._records_in_tx(db, question)
-        full_claim_states = self._claim_states_from_records(all_records)
-        full_prop_states = self._proposition_states_from_records(all_records)
+        by_id, opps_by_hyp = self._index_verified_oppositions(all_records)
+        full_prop_states = self._proposition_states_from_records(
+            all_records, by_id=by_id, opps_by_hyp=opps_by_hyp,
+        )
+        full_claim_states = self._claim_states_from_records(
+            all_records, prop_states=full_prop_states, by_id=by_id, opps_by_hyp=opps_by_hyp,
+        )
         # Identify plans tied to holdout or non-PUBLIC campaigns
         bindings_by_plan = {r["plan"]: r for r in all_records if r["kind"] == "trial_binding"}
         excluded_ids: set[str] = set()
@@ -1074,33 +1114,35 @@ class Discovery:
                         or Campaigns._sensitivity(db, c_row) > 0):
                     excluded_ids.add(rid)
                     continue
-        # Transitive closure: exclude any record referencing an excluded plan/binding/record
-        changed = True
-        while changed:
-            changed = False
-            for rec in all_records:
-                rid = rec["id"]
-                if rid in excluded_ids:
-                    continue
-                refs: list[str] = []
-                for field in ("plan", "binding", "snapshot", "source_check", "claim", "assessment",
-                              "original", "revised", "counterexample", "proposition"):
-                    val = rec.get(field)
-                    if isinstance(val, str):
-                        refs.append(val)
-                for field in ("evidence", "supports", "opposes", "unaddressed_oppositions",
-                              "acknowledged_oppositions", "resolved_counterexamples",
-                              "remaining_counterexamples", "unresolved_applicability_oppositions"):
-                    vals = rec.get(field)
-                    if isinstance(vals, list):
-                        refs.extend(v for v in vals if isinstance(v, str))
-                rel_opps = rec.get("related_hypothesis_oppositions")
-                if isinstance(rel_opps, list):
-                    refs.extend(item["id"] for item in rel_opps
-                                if isinstance(item, dict) and isinstance(item.get("id"), str))
-                if any(ref in excluded_ids for ref in refs):
-                    excluded_ids.add(rid)
-                    changed = True
+        # Transitive closure (O(N+E) reverse-edge BFS least fixed point): exclude any record referencing excluded IDs.
+        dependents: dict[str, list[str]] = {}
+        for rec in all_records:
+            rid = rec["id"]
+            refs: list[str] = []
+            for field in ("plan", "binding", "snapshot", "source_check", "claim", "assessment",
+                          "original", "revised", "counterexample", "proposition"):
+                val = rec.get(field)
+                if isinstance(val, str):
+                    refs.append(val)
+            for field in ("evidence", "supports", "opposes", "unaddressed_oppositions",
+                          "acknowledged_oppositions", "resolved_counterexamples",
+                          "remaining_counterexamples", "unresolved_applicability_oppositions"):
+                vals = rec.get(field)
+                if isinstance(vals, list):
+                    refs.extend(v for v in vals if isinstance(v, str))
+            rel_opps = rec.get("related_hypothesis_oppositions")
+            if isinstance(rel_opps, list):
+                refs.extend(item["id"] for item in rel_opps
+                            if isinstance(item, dict) and isinstance(item.get("id"), str))
+            for ref in refs:
+                dependents.setdefault(ref, []).append(rid)
+        queue = list(excluded_ids)
+        while queue:
+            curr = queue.pop()
+            for dep in dependents.get(curr, ()):
+                if dep not in excluded_ids:
+                    excluded_ids.add(dep)
+                    queue.append(dep)
         if excluded_ids and not public_only:
             raise RIError("public export blocked by non-public or holdout dependencies")
         visible = [r for r in all_records if r["id"] not in excluded_ids]
@@ -1189,8 +1231,11 @@ class Discovery:
                 proj.pop("records", None)
                 return proj
             records = self._records_in_tx(db, question)
-            states = self._claim_states_from_records(records)
-            prop_states = self._proposition_states_from_records(records)
+            by_id, opps_by_hyp = self._index_verified_oppositions(records)
+            prop_states = self._proposition_states_from_records(records, by_id=by_id, opps_by_hyp=opps_by_hyp)
+            states = self._claim_states_from_records(
+                records, prop_states=prop_states, by_id=by_id, opps_by_hyp=opps_by_hyp,
+            )
             claims_by_id = {r["id"]: r for r in records if r["kind"] == "claim"}
             active, contested, superseded = [], [], []
             for cid, st in states.items():
@@ -1232,13 +1277,18 @@ class Discovery:
     def _classify_oppositions(records: list[dict[str, Any]], hypothesis: str, *,
                               metric_contract: dict[str, Any] | None = None,
                               baseline: str | None = None,
-                              candidate: str | None = None) -> tuple[list[str], list[dict[str, Any]], list[str]]:
+                              candidate: str | None = None,
+                              by_id: dict[str, dict[str, Any]] | None = None,
+                              opp_records: list[dict[str, Any]] | None = None
+                              ) -> tuple[list[str], list[dict[str, Any]], list[str]]:
         """3-state opposition matching (direct / related / unresolved_applicability) under F74/F82."""
-        by_id = {r["id"]: r for r in records}
+        if by_id is None:
+            by_id = {r["id"]: r for r in records}
         direct: list[str] = []
         related: list[dict[str, Any]] = []
         unresolved_app: list[str] = []
-        for rec in records:
+        source_records = opp_records if opp_records is not None else records
+        for rec in source_records:
             if (rec["kind"] != "assessment" or rec["hypothesis"] != hypothesis
                     or rec["verdict"] != "OPPOSES" or rec["qualification"] != "PROTOCOL_VERIFIED"):
                 continue
@@ -1270,6 +1320,8 @@ class Discovery:
                 # Cannot prove non-applicability (unbound opposition or unbound prose claim) -> conservative
                 direct.append(rec["id"])
                 unresolved_app.append(rec["id"])
+        if opp_records is not None:
+            return direct, related, unresolved_app
         return sorted(direct), sorted(related, key=lambda item: str(item["id"])), sorted(unresolved_app)
 
     @staticmethod

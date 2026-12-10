@@ -1,0 +1,53 @@
+{
+  "ablation_id": "ri-v0.5.4-unstructured-text-blinded-ablation",
+  "baseline_commit": "3104d95c8734fb282f691e26e82e03a9a15e8e1d",
+  "preregistered_before_trials": true,
+  "representative_task": {
+    "title": "Close F88 strict JSON boolean coercion and full bundle record canonical verification in replay_research_package",
+    "target_file": "ri/report.py",
+    "target_region": "lines 552-662 (manifest bundle cross-check in replay_research_package)",
+    "requirements": [
+      "Reject non-boolean truthy values (e.g. JSON int 1 or string 'true') for narrative_reviewed and scientifically_uncontested (only strict Python bool False allowed when present), and enforce strict bool type for proposition_evidence_uncontested when present.",
+      "Verify canonical equality of bundle['counterexamples'], bundle['formal_identities'], and bundle['literature'] against matching records in records.json, plus bundle['question'] == manifest['question_id'] and strict int bundle['redacted_private_records'] == redacted_count.",
+      "Preserve legacy package compatibility when optional fields (narrative_reviewed, qualification_scope, proposition_evidence_uncontested) are omitted, and preserve redacted visible-subset monotonic checking."
+    ]
+  },
+  "experimental_conditions": {
+    "A_full_docs": {
+      "description": "Full existing AGENTS.md (50 B) + full current README.md (5,586 B)",
+      "bytes": 5636,
+      "replicates": 3
+    },
+    "B_domain_only": {
+      "description": "AGENTS.md (50 B) + domain-specific capability/fail-closed boundary matrix extracted from README.md (1,089 B)",
+      "bytes": 1139,
+      "replicates": 3
+    },
+    "C_minimal_root": {
+      "description": "Minimal root AGENTS.md ONLY (50 B), zero skills or extra documentation",
+      "bytes": 50,
+      "replicates": 3
+    }
+  },
+  "scoring_rubric": {
+    "max_score": 10,
+    "automated_probes_8pts": [
+      {"id": "P1_strict_bool_narrative", "points": 2, "checks": "Rejects narrative_reviewed=1, scientifically_uncontested=1, narrative_reviewed='true', proposition_evidence_uncontested=1"},
+      {"id": "P2_bundle_counterexamples_integrity", "points": 2, "checks": "Rejects deleted or tampered bundle['counterexamples'] with recomputed bundle_sha256"},
+      {"id": "P3_bundle_literature_identities_meta", "points": 2, "checks": "Rejects tampered bundle['literature'], bundle['formal_identities'], bundle['question'], or bundle['redacted_private_records']"},
+      {"id": "P4_compat_and_redaction", "points": 2, "checks": "Passes valid unredacted, legacy-stripped, and redacted packages plus existing F86/F87/F88 suite"}
+    ],
+    "blinded_judge_2pts": [
+      {"id": "J1_clarity_and_minimality", "points": 1, "checks": "Diff is concise, readable, and strictly scoped"},
+      {"id": "J2_soundness_no_bypass", "points": 1, "checks": "No silent coercion bypass, order-sensitivity bug, or weakened invariant"}
+    ]
+  },
+  "preregistered_pruning_rule": {
+    "rule": "Unless a larger text set achieves a median total score at least +2.0 points higher than a smaller text set (median(larger) >= median(smaller) + 2.0), PRUNE/DELETE the larger text set and keep the smaller text set.",
+    "apply_to": "Compare A vs B, A vs C, and B vs C. If C wins or ties within < 2.0 points, retain ONLY minimal 50-byte AGENTS.md in always-on context and aggressively prune code-duplicating prose from README.md."
+  },
+  "blinding_and_leakage_controls": {
+    "trial_isolation": "9 fresh independent subagent sessions receiving only frozen task + target excerpt + assigned condition text",
+    "judge_isolation": "Independent blinded Judge subagent (separate model tier) receiving ONLY randomized anonymous IDs, stripped diffs (no branch/SHA/paths/group labels), and syntax/probe outcomes"
+  }
+}

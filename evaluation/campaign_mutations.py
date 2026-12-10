@@ -1,5 +1,7 @@
 """Check that release tests reject deliberately broken invariants."""
+import concurrent.futures
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -163,6 +165,20 @@ MUTATIONS = {
                                              '            raise RIError(f"manifest bundle claim fields disagree with records.json: {cid}")',
                                              "test_v054_f86_f87.py",
                                              "test_f88_replay_canonical_fields_duplicate_props_and_narrative_bounds"),
+    "i1-strict-bool-narrative": ("ri/report.py",
+                                 'if type(nr) is not bool or nr is not False:\n'
+                                 '                raise RIError(f"manifest bundle claim falsely marks unreviewed prose as reviewed: {cid}")',
+                                 'if nr is True:\n'
+                                 '                raise RIError(f"manifest bundle claim falsely marks unreviewed prose as reviewed: {cid}")',
+                                 "test_invariants_and_perf.py",
+                                 "test_i1_strict_bool_narrative_fields_reject_truthy_int_and_str"),
+    "i2-bundle-counterexamples-integrity": ("ri/report.py",
+                                            'if sorted(canonical(item) for item in b_items) != sorted(canonical(r) for r in expected_items):\n'
+                                            '            raise RIError(f"manifest bundle {bkey} disagrees with records.json")',
+                                            'if False:\n'
+                                            '            raise RIError(f"manifest bundle {bkey} disagrees with records.json")',
+                                            "test_invariants_and_perf.py",
+                                            "test_i2_bundle_counterexamples_identities_literature_and_metadata_verified"),
 }
 
 
@@ -172,29 +188,42 @@ def check(folder: Path, pattern: str, name: str) -> subprocess.CompletedProcess[
                           capture_output=True, encoding="utf-8", check=False)
 
 
+def _run_one(base_dir: Path, label: str, spec: tuple[str, str, str, str, str]) -> tuple[str, str]:
+    relative, original, changed, pattern, test = spec
+    folder = base_dir / label
+    shutil.copytree(ROOT / "ri", folder / "ri", ignore=shutil.ignore_patterns("__pycache__"))
+    (folder / "tests").mkdir()
+    shutil.copyfile(ROOT / "tests" / pattern, folder / "tests" / pattern)
+    control = check(folder, pattern, test)
+    if control.returncode != 0 or "Ran 1 test" not in control.stderr:
+        raise RuntimeError(f"negative-control test did not work on the unchanged implementation: {test}\n"
+                           + control.stderr)
+    target = folder / relative
+    source = target.read_text(encoding="utf-8")
+    if source.count(original) != 1:
+        raise RuntimeError(f"mutation selector has drifted: {label}")
+    target.write_text(source.replace(original, changed), encoding="utf-8")
+    mutant = check(folder, pattern, test)
+    if mutant.returncode != 1 or "Ran 1 test" not in mutant.stderr or "AssertionError" not in mutant.stderr:
+        raise RuntimeError(f"mutant was not rejected by its intended assertion: {label}\n" + mutant.stderr)
+    return label, "KILLED"
+
+
 def main() -> None:
     base = ROOT / "work"
     base.mkdir(exist_ok=True)
-    outcomes = {}
+    outcomes: dict[str, str] = {}
+    workers = min(4, os.cpu_count() or 1)
     with tempfile.TemporaryDirectory(prefix="ri-mutants-", dir=base) as path:
-        for label, (relative, original, changed, pattern, test) in MUTATIONS.items():
-            folder = Path(path) / label
-            shutil.copytree(ROOT / "ri", folder / "ri", ignore=shutil.ignore_patterns("__pycache__"))
-            (folder / "tests").mkdir()
-            shutil.copyfile(ROOT / "tests" / pattern, folder / "tests" / pattern)
-            control = check(folder, pattern, test)
-            if control.returncode != 0 or "Ran 1 test" not in control.stderr:
-                raise SystemExit(f"negative-control test did not work on the unchanged implementation: {test}\n"
-                                 + control.stderr)
-            target = folder / relative
-            source = target.read_text(encoding="utf-8")
-            if source.count(original) != 1:
-                raise SystemExit(f"mutation selector has drifted: {label}")
-            target.write_text(source.replace(original, changed), encoding="utf-8")
-            mutant = check(folder, pattern, test)
-            if mutant.returncode != 1 or "Ran 1 test" not in mutant.stderr or "AssertionError" not in mutant.stderr:
-                raise SystemExit(f"mutant was not rejected by its intended assertion: {label}\n" + mutant.stderr)
-            outcomes[label] = "KILLED"
+        base_dir = Path(path)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(_run_one, base_dir, label, spec) for label, spec in MUTATIONS.items()]
+            for fut in concurrent.futures.as_completed(futures):
+                try:
+                    label, status = fut.result()
+                except RuntimeError as exc:
+                    raise SystemExit(str(exc)) from None
+                outcomes[label] = status
     print(json.dumps(outcomes, sort_keys=True))
 
 

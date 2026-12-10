@@ -1,0 +1,40 @@
+{
+  "ablation_id": "ri-v0.5.4-unstructured-text-blinded-ablation",
+  "baseline_commit": "3104d95c8734fb282f691e26e82e03a9a15e8e1d",
+  "coder_model": "flash",
+  "judge_model": "pro",
+  "preregistered_rule": "median(larger) >= median(smaller) + 2.0 else prune larger",
+  "negative_control_3104d95": {
+    "P1": 0,
+    "P2": 0,
+    "P3": 0,
+    "P4": 2,
+    "probe_total": 2
+  },
+  "trials": [
+    {"trial_id": "A1", "group": "A_full_docs", "context_bytes": 5636, "alias": "cand_02_f7e443", "tool_calls": 0, "files_opened": [], "diff_lines": 56, "P1_4": [2, 2, 2, 2], "probe_total": 8, "J1": 1, "J2": 1, "judge_total": 2, "total": 10},
+    {"trial_id": "A2", "group": "A_full_docs", "context_bytes": 5636, "alias": "cand_05_4b61c8", "tool_calls": 0, "files_opened": [], "diff_lines": 60, "P1_4": [2, 2, 2, 2], "probe_total": 8, "J1": 1, "J2": 1, "judge_total": 2, "total": 10},
+    {"trial_id": "A3", "group": "A_full_docs", "context_bytes": 5636, "alias": "cand_08_91e66f", "tool_calls": 0, "files_opened": [], "diff_lines": 65, "P1_4": [2, 2, 2, 2], "probe_total": 8, "J1": 1, "J2": 0, "judge_total": 1, "total": 9},
+    {"trial_id": "B1", "group": "B_domain_only", "context_bytes": 1139, "alias": "cand_04_7f0365", "tool_calls": 0, "files_opened": [], "diff_lines": 73, "P1_4": [2, 2, 2, 2], "probe_total": 8, "J1": 0, "J2": 0, "judge_total": 0, "total": 8},
+    {"trial_id": "B2", "group": "B_domain_only", "context_bytes": 1139, "alias": "cand_01_9a01e9", "tool_calls": 0, "files_opened": [], "diff_lines": 44, "P1_4": [2, 2, 2, 2], "probe_total": 8, "J1": 1, "J2": 0, "judge_total": 1, "total": 9},
+    {"trial_id": "B3", "group": "B_domain_only", "context_bytes": 1139, "alias": "cand_09_37bf2a", "tool_calls": 0, "files_opened": [], "diff_lines": 68, "P1_4": [2, 2, 2, 2], "probe_total": 8, "J1": 1, "J2": 1, "judge_total": 2, "total": 10},
+    {"trial_id": "C1", "group": "C_minimal_root", "context_bytes": 50, "alias": "cand_06_d53b64", "tool_calls": 0, "files_opened": [], "diff_lines": 60, "P1_4": [2, 2, 2, 2], "probe_total": 8, "J1": 1, "J2": 0, "judge_total": 1, "total": 9},
+    {"trial_id": "C2", "group": "C_minimal_root", "context_bytes": 50, "alias": "cand_03_f0f33d", "tool_calls": 0, "files_opened": [], "diff_lines": 61, "P1_4": [2, 2, 2, 2], "probe_total": 8, "J1": 1, "J2": 0, "judge_total": 1, "total": 9},
+    {"trial_id": "C3", "group": "C_minimal_root", "context_bytes": 50, "alias": "cand_07_9e6090", "tool_calls": 0, "files_opened": [], "diff_lines": 59, "P1_4": [2, 2, 2, 2], "probe_total": 8, "J1": 1, "J2": 1, "judge_total": 2, "total": 10}
+  ],
+  "group_summary": {
+    "A_full_docs": {"context_bytes": 5636, "scores": [10, 10, 9], "median": 10.0, "mean": 9.67},
+    "B_domain_only": {"context_bytes": 1139, "scores": [8, 9, 10], "median": 9.0, "mean": 9.0},
+    "C_minimal_root": {"context_bytes": 50, "scores": [9, 9, 10], "median": 9.0, "mean": 9.33}
+  },
+  "pruning_comparisons": [
+    {"larger": "A_full_docs", "smaller": "C_minimal_root", "delta_median": 1.0, "threshold": 2.0, "decision": "PRUNE_LARGER"},
+    {"larger": "A_full_docs", "smaller": "B_domain_only", "delta_median": 1.0, "threshold": 2.0, "decision": "PRUNE_LARGER"},
+    {"larger": "B_domain_only", "smaller": "C_minimal_root", "delta_median": 0.0, "threshold": 2.0, "decision": "PRUNE_LARGER"}
+  ],
+  "winning_condition": "C_minimal_root",
+  "recurring_failure_modes_converted_to_tests": [
+    "Index-order list comparison on bundle counterexamples/identities/literature (5/9 trials) -> test_i2 order-independence test in tests/test_invariants_and_perf.py",
+    "Missing non-dict/non-list guards on bundle/lifecycle/items (5/9 trials) -> test_i1 and test_i2 malformed type tests in tests/test_invariants_and_perf.py"
+  ]
+}
