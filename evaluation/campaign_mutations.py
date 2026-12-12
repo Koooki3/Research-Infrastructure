@@ -189,11 +189,22 @@ MUTATIONS = {
                                '            raise RIError("incomplete semantic bridge caps validity at M2_EXACT_CERTIFIED")',
                                "test_v055_attestation_and_axes.py",
                                "test_i7_semantic_bridge_cap_and_anti_conflation"),
-    "i8-utf16-bom-guard": ("ri/report.py",
-                           'manifest = from_json(decode_utf8_strict(manifest_bytes, label="manifest.json"))',
-                           'manifest = from_json(manifest_bytes)',
+    "i8-utf16-bom-guard": ("ri/contracts.py",
+                           'if raw.startswith((b"\\xff\\xfe\\x00\\x00", b"\\x00\\x00\\xfe\\xff", b"\\xff\\xfe", b"\\xfe\\xff")):\n'
+                           '        raise RIError(f"{label} contains UTF-16/UTF-32 BOM; strict UTF-8 required")',
+                           'if False:\n'
+                           '        raise RIError(f"{label} contains UTF-16/UTF-32 BOM; strict UTF-8 required")',
                            "test_v055_attestation_and_axes.py",
                            "test_i8_utf16_bom_and_nul_rejected_on_package_verify"),
+    "i9-no-obs-replay-bundle-gate": ("ri/report.py",
+                                     'if bkey == "attestations":\n'
+                                     '            for att_item in b_items:\n'
+                                     '                VerificationAttestation.parse({k: v for k, v in att_item.items() if k not in {"id", "kind"}})',
+                                     'if False:\n'
+                                     '            for att_item in b_items:\n'
+                                     '                VerificationAttestation.parse({k: v for k, v in att_item.items() if k not in {"id", "kind"}})',
+                                     "test_v055_attestation_and_axes.py",
+                                     "test_i9_zero_observation_theory_package_replay_verifies_attestations_and_bundle"),
 }
 
 

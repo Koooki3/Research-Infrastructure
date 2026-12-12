@@ -7,6 +7,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from ri import agent_api
+from ri.__main__ import dispatch as cli_dispatch
+from ri.__main__ import parser as cli_parser
+from ri.campaign import Campaigns, Sensitivity
 from ri.contracts import (
     EngineeringTier,
     NoveltyTier,
@@ -16,6 +20,8 @@ from ri.contracts import (
     canonical,
     decode_utf8_strict,
     digest,
+    from_json,
+    identity,
 )
 from ri.discovery import Discovery
 from ri.ledger import Ledger
@@ -113,10 +119,34 @@ class TestV055AttestationAndUtf8(unittest.TestCase):
         with self.assertRaises(RIError):
             VerificationAttestation.parse({**ok_m4.as_dict(), "semantic_bridge_complete": 1})
 
+        # I7-ext: reject duplicate assumptions_whitelist and control-char Markdown injection
+        for bad_kw in (
+            {"assumptions_whitelist": ("propext", "propext")},
+            {"assumptions_whitelist": (" propext ", "propext")},
+            {"subject": "Theorem 1\n## Injected Heading"},
+            {"subject": "Theorem 1\rInjected"},
+            {"independent_verifiers": ("lean4\nfake",)},
+            {"assumptions_whitelist": ("propext\x00",)},
+        ):
+            with self.assertRaises(RIError):
+                VerificationAttestation(
+                    subject=str(bad_kw.get("subject", "Theorem 1")),
+                    artifact_sha256=sha,
+                    verifier_kind="FORMAL_KERNEL",
+                    independent_verifiers=bad_kw.get("independent_verifiers", ("lean4", "nanoda")),  # type: ignore[arg-type]
+                    assumptions_whitelist=bad_kw.get("assumptions_whitelist", ("propext",)),  # type: ignore[arg-type]
+                    semantic_bridge_complete=True,
+                    engineering=EngineeringTier.E3_SCORE_REPLAY_VERIFIED,
+                    validity=ValidityTier.M4_KERNEL_VERIFIED,
+                    novelty=NoveltyTier.N3_CANDIDATE_ORIGINAL,
+                )
+
     def test_i8_utf16_bom_and_nul_rejected_on_package_verify(self) -> None:
-        # Direct decode_utf8_strict checks
+        # Direct decode_utf8_strict and global from_json(bytes/bytearray) checks (I8-ext)
         self.assertEqual(decode_utf8_strict(b'{"ok":true}'), '{"ok":true}')
+        self.assertEqual(from_json(bytearray(b'{"ok":true}')), {"ok": True})
         for bad in (
+            b"\xef\xbb\xbf" + b'{"ok":true}',
             b"\xff\xfe" + '{"ok":true}'.encode("utf-16-le"),
             b"\xfe\xff" + '{"ok":true}'.encode("utf-16-be"),
             b'{"ok":\x00true}',
@@ -124,6 +154,10 @@ class TestV055AttestationAndUtf8(unittest.TestCase):
         ):
             with self.assertRaises(RIError):
                 decode_utf8_strict(bad, label="test")
+            with self.assertRaises(RIError):
+                from_json(bad)
+            with self.assertRaises(RIError):
+                from_json(bytearray(bad))
 
         # Package verify_research_package must fail closed on a valid-JSON UTF-16LE BOM manifest.json
         # (Python stdlib json.loads() silently decodes UTF-16 BOMs without decode_utf8_strict!)
@@ -194,6 +228,75 @@ class TestV055AttestationAndUtf8(unittest.TestCase):
             # And replay/verify with pinned manifest hash rejects
             with self.assertRaises(RIError):
                 replay_research_package(pkg, expected_manifest_sha256=summary["manifest_sha256"])
+
+    def test_i9_zero_observation_theory_package_replay_verifies_attestations_and_bundle(self) -> None:
+        """I9: Pure-theory (replayed_obs == 0) packages MUST still validate bundle & E/M/N attestations on unpinned replay."""
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            db_path = tmp / "theory.sqlite3"
+            ledger = Ledger(db_path)
+            ledger.init("theory")
+            key = secrets.token_bytes(32)
+            q = ledger.question("Pure AI for Math question")
+            Campaigns(ledger).set_question_visibility(q, key, Sensitivity.PUBLIC, reason="public math")
+            # Exercise CLI `ri discovery attest` end-to-end
+            out = cli_dispatch(cli_parser().parse_args([
+                "--db", str(db_path), "discovery", "attest", q,
+                "--subject", "Forced Antipode Lemma",
+                "--artifact-sha256", "c" * 64,
+                "--verifier-kind", "FORMAL_KERNEL",
+                "--verifiers", "lean4", "nanoda",
+                "--assumptions", "Classical.choice", "propext",
+                "--semantic-bridge-complete",
+                "--engineering", "E3_SCORE_REPLAY_VERIFIED",
+                "--validity", "M4_KERNEL_VERIFIED",
+                "--novelty", "N3_CANDIDATE_ORIGINAL",
+            ]))
+            self.assertIsInstance(out, dict)
+            self.assertEqual(len(out["id"]), 64)  # type: ignore[index]
+            # Least-privilege agent overview must expose public attestations
+            ov = agent_api.research_overview(ledger, q)
+            self.assertEqual(len(ov["attestations"]), 1)
+            self.assertEqual(ov["attestations"][0]["validity"], "M4_KERNEL_VERIFIED")
+
+            pkg = tmp / "pkg"
+            export_research_package(ledger, q, pkg)
+            rep_ok = replay_research_package(pkg)
+            self.assertFalse(rep_ok["replay_available"])
+            self.assertEqual(rep_ok["capability"], "CHECKSUM_VERIFIED_PACKAGE_NO_OBSERVATIONS")
+            self.assertEqual(rep_ok["attestations_verified"], 1)
+            self.assertEqual(rep_ok["verification_coverage"]["state_projection"], "verified")
+
+            # Case 1: Tamper manifest bundle attestation only (unpinned replay MUST fail!)
+            mf_path = pkg / "manifest.json"
+            orig_mf = json.loads(mf_path.read_text(encoding="utf-8"))
+            cand1 = json.loads(json.dumps(orig_mf))
+            cand1["bundle"]["attestations"] = []
+            cand1["bundle_sha256"] = digest(canonical(cand1["bundle"]).encode())
+            mf_path.write_text(json.dumps(cand1, indent=2, sort_keys=True), encoding="utf-8")
+            with self.assertRaises(RIError):
+                replay_research_package(pkg)
+
+            # Case 2: Forge an invalid M4-with-incomplete-bridge attestation CONSISTENTLY in BOTH records.json and manifest!
+            # Only VerificationAttestation.parse during zero-obs replay catches this (kills i9-no-obs-replay-bundle-gate).
+            rec_path = pkg / "records.json"
+            recs = json.loads(rec_path.read_text(encoding="utf-8"))
+            forged_payload = {k: v for k, v in recs[0].items() if k not in {"id", "kind"}}
+            forged_payload["semantic_bridge_complete"] = False
+            forged_rec = {
+                "id": identity(["discovery-v1", q, "verification_attestation", forged_payload]),
+                "kind": "verification_attestation",
+                **forged_payload,
+            }
+            rec_bytes = json.dumps([forged_rec], indent=2, sort_keys=True).encode("utf-8")
+            rec_path.write_bytes(rec_bytes)
+            cand2 = json.loads(json.dumps(orig_mf))
+            cand2["bundle"]["attestations"] = [forged_rec]
+            cand2["bundle_sha256"] = digest(canonical(cand2["bundle"]).encode())
+            cand2["files"]["records.json"] = digest(rec_bytes)
+            mf_path.write_text(json.dumps(cand2, indent=2, sort_keys=True), encoding="utf-8")
+            with self.assertRaises(RIError):
+                replay_research_package(pkg)
 
 
 if __name__ == "__main__":

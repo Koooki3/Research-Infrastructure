@@ -16,10 +16,10 @@
       }
     ]
   },
-  "v054_pre_pruning_baseline": {
-    "commit": "3104d95c8734fb282f691e26e82e03a9a15e8e1d",
+  "v055_pre_hardening_baseline": {
+    "commit": "c307de982a3bb9ebd43e609c8e7dc68f9e0122d3",
     "agents_md_bytes": 50,
-    "readme_md_bytes": 5586,
+    "readme_md_bytes": 1853,
     "repo_skills_count": 0,
     "cursor_rules_count": 0
   },
@@ -32,9 +32,9 @@
     },
     {
       "path": "README.md",
-      "bytes": 1853,
-      "sha256": "6ad40a9742bf680e86f17ee505d7c83771c79bc8626771fe0f73fedfcb31ab11",
-      "classification": "pruned_human_doc"
+      "bytes": 4398,
+      "sha256": "5ed1a558fc37e40b34a5d973c4f17ee9965b483879d494015c45d9c0fd2a750b",
+      "classification": "visual_human_doc"
     },
     {
       "path": "LICENSE",
@@ -71,6 +71,18 @@
       "bytes": 533,
       "sha256": "abdd8c7e6331d16c0e737fe297490b9ff809b3d13aa964e7996b9ccf50a06817",
       "classification": "enforced_config"
+    },
+    {
+      "path": "docs/assets/ri-architecture.svg",
+      "bytes": 7594,
+      "sha256": "95c9b4953eabc0974ed075f28a8b3746ba398c739f767f758c05d506178dcbdb",
+      "classification": "visual_human_doc"
+    },
+    {
+      "path": "docs/assets/ri-emn-axes.svg",
+      "bytes": 4837,
+      "sha256": "a130a5228a46168ef1e0a11b36148ea0f2f00d200b5d713fcbc55bb7770120bd",
+      "classification": "visual_human_doc"
     },
     {
       "path": "outputs\\RI-ablation-preregistration.json",
@@ -170,8 +182,8 @@
     },
     {
       "path": "outputs\\RI-v0.5.4-ablation-preregistration.json",
-      "bytes": 3770,
-      "sha256": "ca9f0a9a0aeae7b16c5e169e5a0a221743f947792adbde666c07a4fc1c666a26",
+      "bytes": 3823,
+      "sha256": "641280767f6d6479b296071e9a599cdaf7849fd91234280ab1aabe49df82609c",
       "classification": "historical_or_audit_record"
     },
     {
@@ -182,14 +194,38 @@
     },
     {
       "path": "outputs\\RI-v0.5.4-ablation-scores.json",
-      "bytes": 3728,
-      "sha256": "cdf951ec0bbcb7f089291bb776fe24f91a0d187683af94d546f020fe9cbb58a6",
+      "bytes": 3768,
+      "sha256": "8724e86773bd956f1762f43083dd40f6c4d3e59ea2a030f0a3f0eccdd518318e",
       "classification": "historical_or_audit_record"
     },
     {
       "path": "outputs\\RI-v0.5.4-hardening-and-invariants.md",
       "bytes": 4550,
       "sha256": "1491fcd3611b17681d494674f46bbab1e19457cf1b32751d2e4ebde433ad3b1d",
+      "classification": "historical_or_audit_record"
+    },
+    {
+      "path": "outputs\\RI-v0.5.5-ablation-preregistration.json",
+      "bytes": 4174,
+      "sha256": "39aa80a0304a5681aee674dce95ac8cb3f7465337c9a5da76395443ac25b9c9c",
+      "classification": "historical_or_audit_record"
+    },
+    {
+      "path": "outputs\\RI-v0.5.5-ablation-report.md",
+      "bytes": 4692,
+      "sha256": "a4a9a2a56a236786292e0f757efc728e250224b10f20599c190a28301c6750be",
+      "classification": "historical_or_audit_record"
+    },
+    {
+      "path": "outputs\\RI-v0.5.5-ablation-scores.json",
+      "bytes": 3899,
+      "sha256": "836cf890f8b1e503acdbab52776857bd535ec27bb65c377fa8a968893914fe9b",
+      "classification": "historical_or_audit_record"
+    },
+    {
+      "path": "outputs\\RI-v0.5.5-hardening-and-invariants.md",
+      "bytes": 4740,
+      "sha256": "d3021555f014f16777c825c7c0547420b915e5e37e5de9eb951178675b28166a",
       "classification": "historical_or_audit_record"
     }
   ]

@@ -57,7 +57,9 @@ VERIFIER_KINDS = ("FORMAL_KERNEL", "PROOF_CHECKER", "EXACT_ARITHMETIC", "EMPIRIC
 
 
 def decode_utf8_strict(raw: bytes, *, label: str = "text") -> str:
-    """Decode strict UTF-8 text, failing closed on UTF-16/UTF-32 BOMs or embedded NULs (I8)."""
+    """Decode strict UTF-8 text, failing closed on UTF-8/UTF-16/UTF-32 BOMs or embedded NULs (I8)."""
+    if raw.startswith(b"\xef\xbb\xbf"):
+        raise RIError(f"{label} contains UTF-8 BOM; strict UTF-8 required")
     if raw.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff", b"\xff\xfe", b"\xfe\xff")):
         raise RIError(f"{label} contains UTF-16/UTF-32 BOM; strict UTF-8 required")
     if b"\x00" in raw:
@@ -81,7 +83,10 @@ def identity(value: object) -> str:
     return digest(canonical(value).encode())
 
 
-def from_json(raw: str | bytes) -> Any:
+def from_json(raw: str | bytes | bytearray) -> Any:
+    if isinstance(raw, (bytes, bytearray)):
+        raw = decode_utf8_strict(bytes(raw), label="JSON")
+
     def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         result: dict[str, Any] = {}
         for key, value in pairs:
@@ -251,6 +256,8 @@ class VerificationAttestation:
     def __post_init__(self) -> None:
         if not isinstance(self.subject, str) or not 1 <= len(self.subject.strip()) <= 256:
             raise RIError("attestation subject must be 1 to 256 characters")
+        if any(ch in self.subject for ch in ("\n", "\r", "\x00")):
+            raise RIError("attestation subject must not contain control characters")
         if not _is_sha256_hex(self.artifact_sha256):
             raise RIError("attestation artifact_sha256 must be 64 lowercase hex characters")
         if self.verifier_kind not in VERIFIER_KINDS:
@@ -260,6 +267,8 @@ class VerificationAttestation:
                 or any(not isinstance(v, str) or not 1 <= len(v.strip()) <= 128
                        for v in self.independent_verifiers)):
             raise RIError("attestation requires 1 to 32 non-empty verifier identifiers")
+        if any(ch in v for v in self.independent_verifiers for ch in ("\n", "\r", "\x00")):
+            raise RIError("attestation independent_verifiers must not contain control characters")
         if len(set(v.strip() for v in self.independent_verifiers)) != len(self.independent_verifiers):
             raise RIError("attestation independent_verifiers must be distinct")
         if (not isinstance(self.assumptions_whitelist, tuple)
@@ -267,6 +276,10 @@ class VerificationAttestation:
                 or any(not isinstance(a, str) or not 1 <= len(a.strip()) <= 128
                        for a in self.assumptions_whitelist)):
             raise RIError("attestation assumptions_whitelist must be up to 64 non-empty strings")
+        if any(ch in a for a in self.assumptions_whitelist for ch in ("\n", "\r", "\x00")):
+            raise RIError("attestation assumptions_whitelist must not contain control characters")
+        if len(set(a.strip() for a in self.assumptions_whitelist)) != len(self.assumptions_whitelist):
+            raise RIError("attestation assumptions_whitelist must be distinct")
         if type(self.semantic_bridge_complete) is not bool:
             raise RIError("attestation semantic_bridge_complete must be a strict bool")
         if not isinstance(self.engineering, EngineeringTier):

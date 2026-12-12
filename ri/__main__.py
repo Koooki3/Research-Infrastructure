@@ -8,7 +8,8 @@ from pathlib import Path
 from . import __version__
 from .campaign import EXPOSURE_MODES, Campaigns, DataPurpose, Sensitivity
 from .campaign_runner import execute, recover
-from .contracts import AGGREGATIONS, MetricContract, Protocol, RIError, from_json, read_artifact
+from .contracts import (AGGREGATIONS, VERIFIER_KINDS, EngineeringTier, MetricContract, NoveltyTier,
+                        Protocol, RIError, ValidityTier, VerificationAttestation, from_json, read_artifact)
 from .engineering import check_candidate, create_workspace, resolve_capability
 from .ledger import PROFILES, Ledger
 from .runner import demo, run
@@ -247,6 +248,18 @@ def parser() -> argparse.ArgumentParser:
     verify_identity = research.add_parser("verify-identity", help="check and record an integer polynomial identity")
     verify_identity.add_argument("question")
     verify_identity.add_argument("--certificate", type=Path, required=True)
+    attest = research.add_parser("attest", help="record a 3-axis (E, M, N) verification attestation")
+    attest.add_argument("question")
+    attest.add_argument("--subject", required=True)
+    attest.add_argument("--artifact-sha256", required=True)
+    attest.add_argument("--verifier-kind", choices=VERIFIER_KINDS, required=True)
+    attest.add_argument("--verifiers", nargs="+", required=True)
+    attest.add_argument("--assumptions", nargs="*", default=[])
+    attest.add_argument("--semantic-bridge-complete", action="store_true")
+    attest.add_argument("--engineering", choices=tuple(t.value for t in EngineeringTier), required=True)
+    attest.add_argument("--validity", choices=tuple(t.value for t in ValidityTier), required=True)
+    attest.add_argument("--novelty", choices=tuple(t.value for t in NoveltyTier), required=True)
+    attest.add_argument("--note", default="")
     agent = sub.add_parser("agent", help="least-privilege public interface for native Agents (no operator keys)")
     agent_ops = agent.add_subparsers(dest="operation", required=True)
     ag_brief = agent_ops.add_parser("brief", help="read public minimized brief for a PUBLIC non-holdout campaign")
@@ -394,6 +407,14 @@ def dispatch_discovery(ledger: Ledger, args: argparse.Namespace) -> object:
             return {"id": research.assess(question, args.plan, args.verdict, args.analysis, args.evidence)}
         case "verify-identity":
             return {"id": research.verify_identity(question, from_json(read_artifact(args.certificate)))}
+        case "attest":
+            return {"id": research.record_attestation(question, VerificationAttestation(
+                subject=args.subject, artifact_sha256=args.artifact_sha256, verifier_kind=args.verifier_kind,
+                independent_verifiers=tuple(args.verifiers), assumptions_whitelist=tuple(args.assumptions),
+                semantic_bridge_complete=bool(args.semantic_bridge_complete),
+                engineering=EngineeringTier(args.engineering), validity=ValidityTier(args.validity),
+                novelty=NoveltyTier(args.novelty), note=args.note,
+            ))}
         case _:
             raise RIError("unknown discovery operation")
 

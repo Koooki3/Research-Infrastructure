@@ -164,6 +164,8 @@ class Campaigns:
                     db.execute(f"""CREATE TRIGGER IF NOT EXISTS {table}_{op} BEFORE {op} ON {table}
                                    BEGIN SELECT RAISE(ABORT, 'append-only campaign record'); END""")
             db.execute("CREATE INDEX IF NOT EXISTS campaign_proposal_campaign ON campaign_proposals(campaign)")
+            db.execute("CREATE INDEX IF NOT EXISTS campaign_runs_trial_mode_gen ON campaign_runs(trial, mode, generation)")
+            db.execute("CREATE INDEX IF NOT EXISTS agent_inbox_target ON agent_inbox(target)")
             db.execute("PRAGMA user_version = 5")
 
     def set_question_visibility(self, question: str, key: bytes, visibility: Sensitivity, *,

@@ -347,12 +347,9 @@ def export_research_package(
     }
 
 
-def verify_research_package(package_dir: Path, *, expected_manifest_sha256: str | None = None) -> dict[str, Any]:
-    """Independently verify package file checksums and structure without touching the original ledger DB.
-
-    Without an external operator-held expected_manifest_sha256, this checks internal consistency
-    only (INTERNAL_MANIFEST_CHECKSUM_ONLY_NOT_HMAC_ROOT), not HMAC root authenticity.
-    """
+def _verify_package_and_manifest(
+    package_dir: Path, *, expected_manifest_sha256: str | None = None
+) -> tuple[dict[str, Any], dict[str, Any], Path]:
     _assert_no_symlinks(package_dir)
     root = package_dir.resolve(strict=True)
     if not root.is_dir():
@@ -400,7 +397,7 @@ def verify_research_package(package_dir: Path, *, expected_manifest_sha256: str 
     expected_rel = {"manifest.json", *files.keys()}
     if actual_rel != expected_rel:
         raise RIError("unexpected or untracked files in research package")
-    return {
+    verified = {
         "verified": True,
         "package_mode": canonical_mode,
         "capability": canonical_mode,
@@ -411,6 +408,19 @@ def verify_research_package(package_dir: Path, *, expected_manifest_sha256: str 
         "manifest_sha256": manifest_sha,
         "bundle_sha256": manifest["bundle_sha256"],
     }
+    return verified, manifest, root
+
+
+def verify_research_package(package_dir: Path, *, expected_manifest_sha256: str | None = None) -> dict[str, Any]:
+    """Independently verify package file checksums and structure without touching the original ledger DB.
+
+    Without an external operator-held expected_manifest_sha256, this checks internal consistency
+    only (INTERNAL_MANIFEST_CHECKSUM_ONLY_NOT_HMAC_ROOT), not HMAC root authenticity.
+    """
+    verified, _, _ = _verify_package_and_manifest(
+        package_dir, expected_manifest_sha256=expected_manifest_sha256,
+    )
+    return verified
 
 
 def replay_research_package(package_dir: Path, *, expected_manifest_sha256: str | None = None) -> dict[str, Any]:
@@ -420,9 +430,9 @@ def replay_research_package(package_dir: Path, *, expected_manifest_sha256: str 
     SCORE_REPLAY_VERIFIED only when every exported observation and bound assessment passes full
     raw-stream recomputation with zero omitted assets.
     """
-    verified = verify_research_package(package_dir, expected_manifest_sha256=expected_manifest_sha256)
-    root = package_dir.resolve(strict=True)
-    manifest = from_json((root / "manifest.json").read_bytes())
+    verified, manifest, root = _verify_package_and_manifest(
+        package_dir, expected_manifest_sha256=expected_manifest_sha256,
+    )
     omitted = manifest.get("omitted_assets") or []
     if verified["package_mode"] != "CHECKSUM_VERIFIED_PACKAGE":
         return {
@@ -539,27 +549,8 @@ def replay_research_package(package_dir: Path, *, expected_manifest_sha256: str 
             raise RIError("recomputed scientific verdict disagrees with recorded assessment")
         reverified_assessments += 1
 
-    if replayed_obs == 0:
-        return {
-            **verified,
-            "replay_available": False,
-            "capability": "CHECKSUM_VERIFIED_PACKAGE_NO_OBSERVATIONS",
-            "reason": "package contains zero RECEIPT_VERIFIED observations to replay",
-            "records_verified": len(records),
-            "observations_replayed": 0,
-            "assessments_reverified": 0,
-            "verification_coverage": {
-                "score_replay": "not_checked",
-                "bound_assessments": "not_checked",
-                "proposition_qualifications": "not_checked",
-                "state_projection": "not_checked",
-                "redacted_or_omitted": "partial" if int(manifest.get("redacted_private_records") or 0) > 0 else "verified",
-                "evaluator_execution": "not_checked",
-                "hmac_root": "not_checked",
-            },
-        }
-
-    # Cross-check derived proposition and claim states against manifest bundle (F83/F87):
+    # Cross-check derived proposition, claim, and attestation states against manifest bundle (F83/F87/I9):
+    # - Always verify BEFORE replayed_obs == 0 return so pure-theory / AI-for-Math packages cannot bypass checks.
     # - Always verify bidirectional ID completeness against visible records.json and valid status enums.
     # - When unredacted, require exact match on derived states & opposition sets.
     # - When redacted, verify visible-subset monotonic consistency (authoritative ledger may only be more contested/superseded).
@@ -680,6 +671,27 @@ def replay_research_package(package_dir: Path, *, expected_manifest_sha256: str 
                 raise RIError(f"manifest bundle claim overstates visible proposition_evidence_uncontested: {cid}")
 
     is_redacted = redacted_count > 0
+    if replayed_obs == 0:
+        return {
+            **verified,
+            "replay_available": False,
+            "capability": "CHECKSUM_VERIFIED_PACKAGE_NO_OBSERVATIONS",
+            "reason": "package contains zero RECEIPT_VERIFIED observations to replay",
+            "records_verified": len(records),
+            "observations_replayed": 0,
+            "assessments_reverified": 0,
+            "attestations_verified": len(bundle.get("attestations", [])),
+            "verification_coverage": {
+                "score_replay": "not_checked",
+                "bound_assessments": "not_checked",
+                "proposition_qualifications": "partial" if is_redacted else "verified",
+                "state_projection": "partial" if is_redacted else "verified",
+                "redacted_or_omitted": "partial" if is_redacted else "verified",
+                "evaluator_execution": "not_checked",
+                "hmac_root": "not_checked",
+            },
+        }
+
     return {
         **verified,
         "replay_available": True,
@@ -689,6 +701,7 @@ def replay_research_package(package_dir: Path, *, expected_manifest_sha256: str 
         "records_verified": len(records),
         "observations_replayed": replayed_obs,
         "assessments_reverified": reverified_assessments,
+        "attestations_verified": len(bundle.get("attestations", [])),
         "verification_coverage": {
             "score_replay": "verified",
             "bound_assessments": "verified" if reverified_assessments > 0 else "not_checked",

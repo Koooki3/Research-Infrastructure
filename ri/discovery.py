@@ -84,6 +84,7 @@ class Discovery:
                 ON discovery_records(json_extract(payload,'$.packet')) WHERE kind='verified_review'""")
             db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS discovery_reviewer_session_once
                 ON discovery_records(json_extract(payload,'$.session')) WHERE kind='verified_review'""")
+            db.execute("CREATE INDEX IF NOT EXISTS discovery_records_question ON discovery_records(question)")
             dup_rev = db.execute("""SELECT 1 FROM discovery_records WHERE kind='claim_revision'
                 GROUP BY json_extract(payload,'$.original') HAVING COUNT(*) > 1 LIMIT 1""").fetchone()
             if dup_rev is None:

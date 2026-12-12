@@ -213,9 +213,33 @@ class Ledger:
     def status(self) -> dict[str, Any]:
         with self.transaction(write=False) as db:
             now = self.clock()
-            trials = [{"id": row["id"], "state": self._state(
-                db, row["id"], Protocol.parse(from_json(row["spec"])), self._last(db, row["id"]), now
-            )} for row in db.execute("SELECT id, spec FROM trials ORDER BY id")]
+            decisions = {
+                str(r["trial"]): str(r["decision"])
+                for r in db.execute("SELECT trial, decision FROM results")
+            }
+            latest_attempts: dict[str, tuple[int, float]] = {}
+            for a in db.execute(
+                "SELECT trial, generation, expires FROM attempts ORDER BY trial, generation DESC"
+            ):
+                tid = str(a["trial"])
+                if tid not in latest_attempts:
+                    latest_attempts[tid] = (int(a["generation"]), float(a["expires"]))
+            trials = []
+            for row in db.execute("SELECT id, spec FROM trials ORDER BY id"):
+                tid = str(row["id"])
+                if tid in decisions:
+                    st: str = decisions[tid]
+                elif tid not in latest_attempts:
+                    st = "PENDING"
+                else:
+                    gen, expires = latest_attempts[tid]
+                    if expires > now:
+                        st = "RUNNING"
+                    else:
+                        spec = Protocol.parse(from_json(row["spec"]))
+                        st = (Decision.BLOCKED if gen >= min(spec.attempts, spec.budget_seconds // spec.timeout_seconds)
+                              else "PENDING")
+                trials.append({"id": tid, "state": st})
             return {"profile": db.execute("SELECT profile FROM settings").fetchone()[0],
                     "questions": [dict(row) for row in db.execute("SELECT * FROM questions ORDER BY id")],
                     "hypotheses": [dict(row) for row in db.execute("SELECT * FROM hypotheses ORDER BY id")],

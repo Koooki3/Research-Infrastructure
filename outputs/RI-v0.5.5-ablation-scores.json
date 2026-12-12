@@ -1,0 +1,40 @@
+{
+  "ablation_id": "ri-v0.5.5-unstructured-text-blinded-ablation",
+  "baseline_commit": "c307de982a3bb9ebd43e609c8e7dc68f9e0122d3",
+  "coder_model": "flash",
+  "judge_model": "pro",
+  "preregistered_rule": "median(larger) >= median(smaller) + 2.0 else prune larger",
+  "negative_control_c307de9": {
+    "P1": 0,
+    "P2": 0,
+    "P3": 0,
+    "P4": 2,
+    "probe_total": 2
+  },
+  "trials": [
+    {"trial_id": "A1", "group": "A_full_visual_and_audit_docs", "context_bytes": 8978, "alias": "cand_06_2b9371", "tool_calls": 0, "files_opened": [], "diff_lines": 130, "P1_4": [2, 2, 2, 2], "probe_total": 8, "J1": 0, "J2": 1, "judge_total": 1, "total": 9},
+    {"trial_id": "A2", "group": "A_full_visual_and_audit_docs", "context_bytes": 8978, "alias": "cand_05_4c1c6a", "tool_calls": 0, "files_opened": [], "diff_lines": 132, "P1_4": [2, 2, 2, 2], "probe_total": 8, "J1": 1, "J2": 1, "judge_total": 2, "total": 10},
+    {"trial_id": "A3", "group": "A_full_visual_and_audit_docs", "context_bytes": 8978, "alias": "cand_07_d7e37d", "tool_calls": 0, "files_opened": [], "diff_lines": 137, "P1_4": [2, 2, 2, 2], "probe_total": 8, "J1": 1, "J2": 1, "judge_total": 2, "total": 10},
+    {"trial_id": "B1", "group": "B_domain_only", "context_bytes": 883, "alias": "cand_04_80699c", "tool_calls": 0, "files_opened": [], "diff_lines": 132, "P1_4": [2, 2, 2, 2], "probe_total": 8, "J1": 1, "J2": 1, "judge_total": 2, "total": 10},
+    {"trial_id": "B2", "group": "B_domain_only", "context_bytes": 883, "alias": "cand_09_22a72e", "tool_calls": 0, "files_opened": [], "diff_lines": 132, "P1_4": [2, 2, 2, 2], "probe_total": 8, "J1": 0, "J2": 1, "judge_total": 1, "total": 9},
+    {"trial_id": "B3", "group": "B_domain_only", "context_bytes": 883, "alias": "cand_02_abbbba", "tool_calls": 0, "files_opened": [], "diff_lines": 137, "P1_4": [2, 2, 2, 2], "probe_total": 8, "J1": 1, "J2": 1, "judge_total": 2, "total": 10},
+    {"trial_id": "C1", "group": "C_minimal_root", "context_bytes": 50, "alias": "cand_03_0950a7", "tool_calls": 0, "files_opened": [], "diff_lines": 132, "P1_4": [2, 2, 2, 2], "probe_total": 8, "J1": 1, "J2": 1, "judge_total": 2, "total": 10},
+    {"trial_id": "C2", "group": "C_minimal_root", "context_bytes": 50, "alias": "cand_01_f033d5", "tool_calls": 0, "files_opened": [], "diff_lines": 132, "P1_4": [2, 2, 2, 2], "probe_total": 8, "J1": 1, "J2": 1, "judge_total": 2, "total": 10},
+    {"trial_id": "C3", "group": "C_minimal_root", "context_bytes": 50, "alias": "cand_08_b53643", "tool_calls": 0, "files_opened": [], "diff_lines": 132, "P1_4": [2, 2, 2, 2], "probe_total": 8, "J1": 1, "J2": 1, "judge_total": 2, "total": 10}
+  ],
+  "group_summary": {
+    "A_full_visual_and_audit_docs": {"context_bytes": 8978, "scores": [9, 10, 10], "median": 10.0, "mean": 9.67},
+    "B_domain_only": {"context_bytes": 883, "scores": [10, 9, 10], "median": 10.0, "mean": 9.67},
+    "C_minimal_root": {"context_bytes": 50, "scores": [10, 10, 10], "median": 10.0, "mean": 10.0}
+  },
+  "pruning_comparisons": [
+    {"larger": "A_full_visual_and_audit_docs", "smaller": "C_minimal_root", "delta_median": 0.0, "threshold": 2.0, "decision": "PRUNE_LARGER"},
+    {"larger": "A_full_visual_and_audit_docs", "smaller": "B_domain_only", "delta_median": 0.0, "threshold": 2.0, "decision": "PRUNE_LARGER"},
+    {"larger": "B_domain_only", "smaller": "C_minimal_root", "delta_median": 0.0, "threshold": 2.0, "decision": "PRUNE_LARGER"}
+  ],
+  "winning_condition": "C_minimal_root",
+  "recurring_failure_modes_converted_to_checks": [
+    "Unwidened raw: str | bytes annotation despite isinstance(raw, (bytes, bytearray)) (2/9 trials: A1, B2) -> enforced by mypy types gate + bytearray test in tests/test_v055_attestation_and_axes.py",
+    "Broken relative Markdown link in README.md (dead link to outputs/RI-v0.5.4-validation.md) -> enforced by local link & image existence gate in evaluation/lint_instructions.py"
+  ]
+}

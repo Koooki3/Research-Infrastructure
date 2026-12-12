@@ -79,6 +79,7 @@ def research_overview(ledger: Ledger, question: str, *, remaining_ms: int | None
         "superseded_claim_ids": [item["id"] for item in bundle["superseded_claims"]],
         "counterexamples": bundle["counterexamples"],
         "formal_identities": bundle["formal_identities"],
+        "attestations": bundle["attestations"],
         "inbox": inbox,
     }
 

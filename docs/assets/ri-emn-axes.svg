@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 320" width="960" height="320" role="img" aria-label="RI v0.5.5 Orthogonal 3-Axis Verification Attestation Model">
+  <defs>
+    <linearGradient id="bg2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#1e293b"/>
+    </linearGradient>
+  </defs>
+  <rect width="960" height="320" rx="14" fill="url(#bg2)"/>
+  <text x="32" y="36" fill="#f8fafc" font-family="Segoe UI,system-ui,sans-serif" font-size="17" font-weight="700">Orthogonal 3-Axis VerificationAttestation (Invariant I7 — Anti-Conflation)</text>
+  <text x="32" y="55" fill="#94a3b8" font-family="Segoe UI,system-ui,sans-serif" font-size="12">High engineering reproducibility (E3) never inflates mathematical validity (M) or scientific novelty (N)</text>
+
+  <!-- Axis E -->
+  <rect x="28" y="74" width="286" height="172" rx="10" fill="#172554" stroke="#38bdf8" stroke-width="1.5"/>
+  <text x="44" y="98" fill="#7dd3fc" font-family="Segoe UI,system-ui,sans-serif" font-size="13" font-weight="700">AXIS E · ENGINEERING</text>
+  <text x="44" y="114" fill="#94a3b8" font-family="Segoe UI,system-ui,sans-serif" font-size="10.5">Reproducibility &amp; Receipt Integrity</text>
+  <text x="44" y="138" fill="#e2e8f0" font-family="Consolas,monospace" font-size="11">E3  SCORE_REPLAY_VERIFIED</text>
+  <text x="44" y="162" fill="#cbd5e1" font-family="Consolas,monospace" font-size="11">E2  ENV_REPRODUCIBLE</text>
+  <text x="44" y="186" fill="#94a3b8" font-family="Consolas,monospace" font-size="11">E1  LOGGED</text>
+  <text x="44" y="210" fill="#64748b" font-family="Consolas,monospace" font-size="11">E0  UNVERIFIED</text>
+  <text x="44" y="234" fill="#38bdf8" font-family="Segoe UI,system-ui,sans-serif" font-size="10">Pinned scripts, SHA-256 receipts, offline replay</text>
+
+  <!-- Axis M -->
+  <rect x="337" y="74" width="286" height="172" rx="10" fill="#064e3b" stroke="#34d399" stroke-width="1.5"/>
+  <text x="353" y="98" fill="#6ee7b7" font-family="Segoe UI,system-ui,sans-serif" font-size="13" font-weight="700">AXIS M · VALIDITY</text>
+  <text x="353" y="114" fill="#94a3b8" font-family="Segoe UI,system-ui,sans-serif" font-size="10.5">Deductive / Empirical Proof Strength</text>
+  <text x="353" y="136" fill="#a7f3d0" font-family="Consolas,monospace" font-size="11" font-weight="700">M4  KERNEL_VERIFIED (Lean/Nanoda)</text>
+  <text x="353" y="157" fill="#d1fae5" font-family="Consolas,monospace" font-size="11">M3  COMPLETE_PROOF (Bridge=True)</text>
+  <text x="353" y="178" fill="#fde68a" font-family="Consolas,monospace" font-size="11">M2  EXACT_CERTIFIED (Cap if Bridge=False)</text>
+  <text x="353" y="199" fill="#cbd5e1" font-family="Consolas,monospace" font-size="11">M1  SOLVER_REPORTED</text>
+  <text x="353" y="220" fill="#64748b" font-family="Consolas,monospace" font-size="11">M0  HEURISTIC</text>
+  <text x="353" y="238" fill="#34d399" font-family="Segoe UI,system-ui,sans-serif" font-size="10">Enforced in VerificationAttestation.__post_init__</text>
+
+  <!-- Axis N -->
+  <rect x="646" y="74" width="286" height="172" rx="10" fill="#2e1065" stroke="#c084fc" stroke-width="1.5"/>
+  <text x="662" y="98" fill="#e9d5ff" font-family="Segoe UI,system-ui,sans-serif" font-size="13" font-weight="700">AXIS N · NOVELTY</text>
+  <text x="662" y="114" fill="#94a3b8" font-family="Segoe UI,system-ui,sans-serif" font-size="10.5">Contribution Relative to Prior Art</text>
+  <text x="662" y="136" fill="#f3e8ff" font-family="Consolas,monospace" font-size="11">N4  NOVELTY_CLEARED</text>
+  <text x="662" y="157" fill="#e9d5ff" font-family="Consolas,monospace" font-size="11">N3  CANDIDATE_ORIGINAL</text>
+  <text x="662" y="178" fill="#d8b4fe" font-family="Consolas,monospace" font-size="11">N2  ALTERNATIVE_PROOF</text>
+  <text x="662" y="199" fill="#c4b5fd" font-family="Consolas,monospace" font-size="11">N1  KNOWN_REPRODUCTION</text>
+  <text x="662" y="220" fill="#94a3b8" font-family="Consolas,monospace" font-size="11">N0  UNREVIEWED</text>
+  <text x="662" y="238" fill="#c084fc" font-family="Segoe UI,system-ui,sans-serif" font-size="10">Audited separately from proof/engineering status</text>
+
+  <!-- Fail-Closed Guards Banner -->
+  <rect x="28" y="260" width="904" height="44" rx="8" fill="#450a0a" fill-opacity="0.7" stroke="#f87171" stroke-width="1.2"/>
+  <text x="480" y="279" text-anchor="middle" fill="#fecaca" font-family="Segoe UI,system-ui,sans-serif" font-size="12" font-weight="700">Hard Fail-Closed Anti-Conflation Rules (RIError + Mutants i7 &amp; i9)</text>
+  <text x="480" y="296" text-anchor="middle" fill="#fca5a5" font-family="Consolas,monospace" font-size="10.8">semantic_bridge_complete=False =&gt; M &lt;= M2  |  M4 =&gt; FORMAL_KERNEL  |  EMPIRICAL_PROTOCOL =&gt; M &lt;= M1  |  Always checked on offline replay</text>
+</svg>
