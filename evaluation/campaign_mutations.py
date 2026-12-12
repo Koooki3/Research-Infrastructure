@@ -179,6 +179,21 @@ MUTATIONS = {
                                             '            raise RIError(f"manifest bundle {bkey} disagrees with records.json")',
                                             "test_invariants_and_perf.py",
                                             "test_i2_bundle_counterexamples_identities_literature_and_metadata_verified"),
+    "i7-semantic-bridge-cap": ("ri/contracts.py",
+                               'if not self.semantic_bridge_complete and self.validity in (\n'
+                               '            ValidityTier.M3_COMPLETE_PROOF,\n'
+                               '            ValidityTier.M4_KERNEL_VERIFIED,\n'
+                               '        ):\n'
+                               '            raise RIError("incomplete semantic bridge caps validity at M2_EXACT_CERTIFIED")',
+                               'if False:\n'
+                               '            raise RIError("incomplete semantic bridge caps validity at M2_EXACT_CERTIFIED")',
+                               "test_v055_attestation_and_axes.py",
+                               "test_i7_semantic_bridge_cap_and_anti_conflation"),
+    "i8-utf16-bom-guard": ("ri/report.py",
+                           'manifest = from_json(decode_utf8_strict(manifest_bytes, label="manifest.json"))',
+                           'manifest = from_json(manifest_bytes)',
+                           "test_v055_attestation_and_axes.py",
+                           "test_i8_utf16_bom_and_nul_rejected_on_package_verify"),
 }
 
 

@@ -13,7 +13,8 @@ from typing import Any
 
 from . import __version__
 from .campaign import Campaigns
-from .contracts import Decision, Protocol, RIError, canonical, digest, from_json, identity
+from .contracts import (Decision, Protocol, RIError, VerificationAttestation, canonical,
+                        decode_utf8_strict, digest, from_json, identity)
 from .discovery import Discovery, _scientific_verdict
 from .execution_contract import environment
 from .ledger import Ledger
@@ -106,6 +107,7 @@ def export_research_package(
                 "active_claims": active, "contested_claims": contested, "superseded_claims": superseded,
                 "counterexamples": [r for r in records if r["kind"] == "counterexample"],
                 "formal_identities": [r for r in records if r["kind"] == "formal_identity"],
+                "attestations": [r for r in records if r["kind"] == "verification_attestation"],
                 "literature": [r for r in records if r["kind"] == "literature"],
                 "plans": discovery._plan_states_in_tx(db, records),
             }
@@ -238,7 +240,14 @@ def export_research_package(
     for fid in bundle["formal_identities"]:
         lines.append(f"- Formal Identity `{fid['id'][:12]}` (`{fid['checker']}`, `{fid['qualification']}`): "
                      f"variables `{fid['variables']}`, certificate `{fid['certificate_sha256'][:12]}`")
-    if not effective_formulas and not bundle["formal_identities"]:
+    for att in bundle.get("attestations", []):
+        lines.append(
+            f"- Attestation `{att['id'][:12]}` (`{att['subject']}`): "
+            f"E=`{att['engineering']}`, M=`{att['validity']}`, N=`{att['novelty']}`, "
+            f"verifier=`{att['verifier_kind']}` {att['independent_verifiers']}, "
+            f"semantic_bridge_complete=`{att['semantic_bridge_complete']}`"
+        )
+    if not effective_formulas and not bundle["formal_identities"] and not bundle.get("attestations"):
         lines.append("_None recorded._")
     lines.extend(["", "## 6. Literature Citations", ""])
     if bundle["literature"]:
@@ -304,6 +313,7 @@ def export_research_package(
                 "superseded_claims": len(bundle["superseded_claims"]),
                 "counterexamples": len(bundle["counterexamples"]),
                 "formal_identities": len(bundle["formal_identities"]),
+                "attestations": len(bundle.get("attestations", [])),
                 "literature": len(bundle["literature"]),
                 "plans": len(bundle["plans"]),
             },
@@ -354,7 +364,7 @@ def verify_research_package(package_dir: Path, *, expected_manifest_sha256: str 
     manifest_sha = digest(manifest_bytes)
     if expected_manifest_sha256 is not None and manifest_sha != expected_manifest_sha256:
         raise RIError("research package manifest digest does not match expected trusted digest")
-    manifest = from_json(manifest_bytes)
+    manifest = from_json(decode_utf8_strict(manifest_bytes, label="manifest.json"))
     if not isinstance(manifest, dict) or manifest.get("schema") != 2:
         raise RIError("unsupported research package manifest schema")
     raw_mode = str(manifest.get("package_mode", ""))
@@ -430,7 +440,7 @@ def replay_research_package(package_dir: Path, *, expected_manifest_sha256: str 
             "omitted_assets": omitted,
         }
     question_id = str(manifest["question_id"])
-    records = from_json((root / "records.json").read_bytes())
+    records = from_json(decode_utf8_strict((root / "records.json").read_bytes(), label="records.json"))
     if not isinstance(records, list):
         raise RIError("records.json must be a list of discovery records")
     by_id: dict[str, dict[str, Any]] = {}
@@ -567,6 +577,7 @@ def replay_research_package(package_dir: Path, *, expected_manifest_sha256: str 
     for bkey, rkind in (
         ("counterexamples", "counterexample"),
         ("formal_identities", "formal_identity"),
+        ("attestations", "verification_attestation"),
         ("literature", "literature"),
     ):
         b_items = bundle.get(bkey, [])
@@ -575,6 +586,9 @@ def replay_research_package(package_dir: Path, *, expected_manifest_sha256: str 
         expected_items = [r for r in records if r.get("kind") == rkind]
         if sorted(canonical(item) for item in b_items) != sorted(canonical(r) for r in expected_items):
             raise RIError(f"manifest bundle {bkey} disagrees with records.json")
+        if bkey == "attestations":
+            for att_item in b_items:
+                VerificationAttestation.parse({k: v for k, v in att_item.items() if k not in {"id", "kind"}})
     valid_prop_statuses = {"PROTOCOL_SUPPORTED", "CONTESTED"}
     valid_claim_lifecycles = {"ACTIVE", "CONTESTED", "SUPERSEDED"}
     valid_claim_ev = {"PROTOCOL_SUPPORTED", "CONTESTED", "UNBOUND_PROSE_OBSERVED", "PROVISIONAL"}

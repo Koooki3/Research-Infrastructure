@@ -7,8 +7,8 @@ import sqlite3
 from typing import Any
 from urllib.parse import urlsplit
 
-from .contracts import (AGGREGATIONS, QUANTIFIER_FOR_AGGREGATION, RIError, canonical, digest,
-                        from_json, identity, integer, number)
+from .contracts import (AGGREGATIONS, QUANTIFIER_FOR_AGGREGATION, RIError, VerificationAttestation,
+                        canonical, digest, from_json, identity, integer, number)
 from .campaign import Campaigns, DataPurpose, SearchRunChanged, Sensitivity
 from .ledger import Ledger, required
 
@@ -416,6 +416,11 @@ class Discovery:
         return self._add(question, "formal_identity", {**checked, "checker": "integer-polynomial-v1",
                          "checker_sha256": checker, "certificate_sha256": identity(certificate),
                          "qualification": "FORMALLY_VERIFIED"})
+
+    def record_attestation(self, question: str, attestation: VerificationAttestation | dict[str, Any]) -> str:
+        """Record an immutable, anti-conflation checked 3-axis (E, M, N) verification attestation (I7)."""
+        parsed = VerificationAttestation.parse(attestation)
+        return self._add(question, "verification_attestation", parsed.as_dict())
 
     def observe_run(self, question: str, trial: str, run: str, key: bytes, description: str) -> str:
         with self.ledger.transaction(write=False) as db:
@@ -1216,6 +1221,7 @@ class Discovery:
             "active_claims": active, "contested_claims": contested, "superseded_claims": superseded,
             "counterexamples": [r for r in visible if r["kind"] == "counterexample"],
             "formal_identities": [r for r in visible if r["kind"] == "formal_identity"],
+            "attestations": [r for r in visible if r["kind"] == "verification_attestation"],
             "literature": [r for r in visible if r["kind"] == "literature"],
             "plans": plans,
         }
@@ -1255,6 +1261,7 @@ class Discovery:
                 "active_claims": active, "contested_claims": contested, "superseded_claims": superseded,
                 "counterexamples": [r for r in records if r["kind"] == "counterexample"],
                 "formal_identities": [r for r in records if r["kind"] == "formal_identity"],
+                "attestations": [r for r in records if r["kind"] == "verification_attestation"],
                 "literature": [r for r in records if r["kind"] == "literature"],
                 "plans": self._plan_states_in_tx(db, records),
             }
