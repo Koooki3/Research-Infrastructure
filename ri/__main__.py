@@ -20,6 +20,10 @@ def parser() -> argparse.ArgumentParser:
     root.add_argument("--db", type=Path, default=Path(".ri/ledger.sqlite3"))
     root.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = root.add_subparsers(dest="command", required=True)
+    study = sub.add_parser("study", help="check local exploratory rounds without a ledger")
+    study.add_argument("rounds", type=Path, nargs="+")
+    study.add_argument("--asset", type=Path, action="append", required=True)
+    study.add_argument("--checkpoint", help="require a previously retained history digest")
     init = sub.add_parser("init", help="initialize a local research ledger")
     init.add_argument("--profile", choices=PROFILES, default="algorithm")
     question = sub.add_parser("question", help="register a research question")
@@ -288,6 +292,10 @@ def parser() -> argparse.ArgumentParser:
 
 
 def dispatch(args: argparse.Namespace) -> object:
+    if args.command == "study":
+        from .study import replay
+
+        return replay(args.rounds, args.asset, args.checkpoint)
     ledger = Ledger(args.db)
     match args.command:
         case "init":

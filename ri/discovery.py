@@ -358,12 +358,14 @@ class Discovery:
                 "scientific_verdict": _scientific_verdict(state["validation"], observation)}
 
     def assess(self, question: str, plan: str, verdict: str, analysis: str, evidence: list[str]) -> str:
-        entry = self._find(question, plan, "plan")
+        records = self.records(question)
+        by_id = {record["id"]: record for record in records}
+        entry = self._find_in_records(by_id, plan, "plan")
         if verdict not in {"SUPPORTS", "OPPOSES", "INCONCLUSIVE", "INVALID"} or not evidence:
             raise RIError("assessment requires a verdict and evidence references")
-        observations = [self._find(question, ref, "observation") for ref in sorted(set(evidence))]
+        observations = [self._find_in_records(by_id, ref, "observation") for ref in sorted(set(evidence))]
         qualification = "PROVISIONAL"
-        binding = next((record for record in self.records(question)
+        binding = next((record for record in records
                         if record["kind"] == "trial_binding" and record["plan"] == plan), None)
         verified = [item for item in observations if item["qualification"] == "RECEIPT_VERIFIED"]
         if binding is not None:
@@ -478,14 +480,14 @@ class Discovery:
         by_id = {row["id"]: row for row in records}
         support_records = []
         for identifier in sorted(set(supports)):
-            rec = self._find(question, identifier, "assessment")
+            rec = self._find_in_records(by_id, identifier, "assessment")
             if rec["verdict"] != "SUPPORTS" or rec["qualification"] != "PROTOCOL_VERIFIED":
                 raise RIError("proposition supports must be PROTOCOL_VERIFIED supporting assessments")
             if rec["hypothesis"] != spec.hypothesis:
                 raise RIError("proposition support does not match its hypothesis")
             support_records.append(rec)
         for identifier in sorted(set(opposes)):
-            rec = self._find(question, identifier, "assessment")
+            rec = self._find_in_records(by_id, identifier, "assessment")
             if rec["verdict"] != "OPPOSES" or rec["qualification"] != "PROTOCOL_VERIFIED":
                 raise RIError("proposition oppositions must be PROTOCOL_VERIFIED opposing assessments")
             if rec["hypothesis"] != spec.hypothesis:
@@ -1347,6 +1349,13 @@ class Discovery:
         for item in self.records(question):
             if item["id"] == identifier and item["kind"] == kind:
                 return item
+        raise RIError(f"unknown {kind} for this research question")
+
+    @staticmethod
+    def _find_in_records(by_id: dict[str, dict[str, Any]], identifier: str, kind: str) -> dict[str, Any]:
+        item = by_id.get(identifier)
+        if item is not None and item["kind"] == kind:
+            return item
         raise RIError(f"unknown {kind} for this research question")
 
     def _add(self, question: str, kind: str, payload: dict[str, Any], sources: tuple[str, ...] = ()) -> str:

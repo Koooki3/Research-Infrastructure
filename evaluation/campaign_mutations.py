@@ -10,6 +10,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MUTATIONS = {
+    "study-selection": ("ri/study.py", "effect = min(effects)", "effect = max(effects)",
+                        "test_study.py", "test_bounded_selection"),
+    "study-budget": ("ri/study.py", "if spent > budget:", "if False:",
+                     "test_study.py", "test_failures_and_limits"),
+    "study-confirmation": ("ri/study.py", "candidate != best", "False",
+                           "test_study.py", "test_confirmation"),
+    "study-retention": ("ri/study.py", 'if review["decision"] == "RETAIN" and', "if False and",
+                        "test_study.py", "test_receipt_and_retention"),
     "receipt-authentication": ("ri/receipts.py", 'if not hmac.compare_digest(expected, envelope["tag"]):',
                                "if False:", "test_campaign.py", "test_forged_and_tampered_results_cannot_promote"),
     "campaign-budget": ("ri/campaign.py", 'if reserve > row["budget_ms"] - reserved - charged:',
@@ -220,6 +228,9 @@ def _run_one(base_dir: Path, label: str, spec: tuple[str, str, str, str, str]) -
     shutil.copytree(ROOT / "ri", folder / "ri", ignore=shutil.ignore_patterns("__pycache__"))
     (folder / "tests").mkdir()
     shutil.copyfile(ROOT / "tests" / pattern, folder / "tests" / pattern)
+    if pattern == "test_study.py":
+        (folder / "examples").mkdir()
+        shutil.copyfile(ROOT / "examples/study.py", folder / "examples/study.py")
     control = check(folder, pattern, test)
     if control.returncode != 0 or "Ran 1 test" not in control.stderr:
         raise RuntimeError(f"negative-control test did not work on the unchanged implementation: {test}\n"

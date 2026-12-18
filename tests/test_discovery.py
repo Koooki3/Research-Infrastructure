@@ -8,6 +8,48 @@ from ri.ledger import Ledger
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_find_matches_records_and_checks_scope_and_integrity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ledger = Ledger(Path(directory) / "lookup.sqlite")
+            ledger.init("algorithm")
+            question = ledger.question("Synthetic lookup question")
+            other = ledger.question("Another synthetic question")
+            discovery = Discovery(ledger)
+            identifier = discovery._add(question, "observation", {"finding": "fixture"})
+            self.assertEqual(discovery._find(question, identifier, "observation"),
+                             discovery.records(question)[0])
+            self.assertEqual(discovery._find(question, identifier, "observation")["qualification"],
+                             "LEGACY_UNQUALIFIED")
+            for scope, kind in ((other, "observation"), (question, "claim")):
+                with self.assertRaisesRegex(RIError, "unknown"):
+                    discovery._find(scope, identifier, kind)
+            with ledger.transaction() as db:
+                db.execute("INSERT INTO discovery_records VALUES (?, ?, ?, ?)",
+                           ("invalid-id", question, "observation", '{"finding":"corrupt"}'))
+            with self.assertRaisesRegex(RIError, "integrity"):
+                discovery._find(question, "invalid-id", "observation")
+            with self.assertRaisesRegex(RIError, "integrity"):
+                discovery._find(question, identifier, "observation")
+
+    def test_assess_reuses_verified_records_for_multiple_references(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ledger = Ledger(Path(directory) / "assess.sqlite")
+            ledger.init("algorithm")
+            question = ledger.question("Synthetic assessment")
+            hypothesis = ledger.hypothesis(question, "Stable", "Sign change", "Selection")
+            discovery = Discovery(ledger)
+            plan = discovery.plan(question, ResearchPlan(hypothesis, "check", "sign", "pilot", .6, .9, 30))
+            first = discovery.observe(question, "ORACLE_EVALUATED", "fixture-1", "First")
+            second = discovery.observe(question, "ORACLE_EVALUATED", "fixture-2", "Second")
+            assessment = discovery.assess(question, plan, "SUPPORTS", "Synthetic result", [second, first, first])
+            record = discovery._find(question, assessment, "assessment")
+            self.assertEqual(record["evidence"], sorted([first, second]))
+            with ledger.transaction() as db:
+                db.execute("INSERT INTO discovery_records VALUES (?, ?, ?, ?)",
+                           ("invalid-id", question, "literature", '{"finding":"corrupt"}'))
+            with self.assertRaisesRegex(RIError, "integrity"):
+                discovery.assess(question, plan, "SUPPORTS", "Synthetic result", [first, second])
+
     def test_gaussian_drift_certificate_has_the_exact_normal_form(self):
         from ri.polynomial import check_identity
 

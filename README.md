@@ -1,50 +1,68 @@
-# Research Infrastructure (RI)
+# Research Infrastructure
 
-![Version](https://img.shields.io/badge/version-0.5.5.dev0-0ea5e9) ![Python](https://img.shields.io/badge/python-3.11%2B-3b82f6) ![Dependencies](https://img.shields.io/badge/runtime_deps-zero-10b981) ![Mutants](https://img.shields.io/badge/mutants-33%2F33_killed-8b5cf6) ![Agent Context](https://img.shields.io/badge/AGENTS.md-50_bytes-f59e0b)
+**RI 0.5.5.dev0** · Python 3.11+ · SQLite · No runtime dependencies
 
-**RI (`0.5.5.dev0`)** is a zero-dependency local research governance ledger and experimental runtime. It freezes evaluation protocols, metric contracts, and dataset split identities, enforces fail-closed visibility and 3-axis `(E, M, N)` verification attestations, and exports DB-free score- and attestation-replayable research packages.
+Plan a falsifiable study, record failed attempts, and trace a published claim back to its protocol and evidence. Start with a disposable demo or inspect a local study without opening a ledger.
 
-![Research Infrastructure Trust-Boundary Architecture](docs/assets/ri-architecture.svg)
+![Explore locally, submit a public proposal, verify as operator, then replay offline](docs/assets/ri-architecture.svg)
 
-## End-to-End Verification Flow
+~~~sh
+python -m ri --db demo.sqlite3 demo
+python -m ri study --help
+python -m ri agent --help
+python -m ri discovery --help
+~~~
 
-```mermaid
-flowchart LR
-    A["Agent / MCP<br/>(ri agent · read PUBLIC only)"] -->|propose plan/candidate| B["agent_inbox"]
-    B -->|transactional approve| C["Operator + 32B HMAC Key<br/>(SQLite v5 Append-Only)"]
-    C -->|sandboxed run / Lean kernel| D["Receipts · Claims · E/M/N Attestations"]
-    D -->|export package| E["Offline Replay Package<br/>(Strict UTF-8 + SHA-256)"]
-    E -->|replay-package · no DB| F["SCORE_REPLAY_VERIFIED<br/>&amp; Theory Bundle Gate"]
-```
+## From a question to a result
 
-## Orthogonal 3-Axis Verification (`E / M / N`, Invariant I7)
+| Research decision | Record before proceeding |
+|---|---|
+| What would change the conclusion? | Objective, constraints, assumptions, derivation, observable, alternative and falsifier |
+| What does the method add? | Closest work, baseline, one editable module, contribution and limits |
+| How will it be tested? | Primary metric and unit, useful effect, power rationale, paired seeds, hardware and cost ceiling |
+| What could go wrong? | Risk, mitigation, stopping rule, failed attempts and reason for revision |
 
-![Orthogonal 3-Axis VerificationAttestation](docs/assets/ri-emn-axes.svg)
+### Replay an exploratory study
 
-## Quick Start
+Use a local directory for unpublished files. Replace the four input paths with your code snapshot, data manifest, evaluator and EI evidence. The [synthetic plan](examples/study.py) illustrates the schema. Edit the assumptions and design before keeping the first checkpoint.
 
-```sh
-python -m ri --help                          # campaign | discovery | agent | engineering | demo
-python -m ri demo
+~~~sh
+python examples/study.py code.py data.json score.py ei.json > round.json
+python -m ri study round.json --asset code.py --asset data.json --asset score.py --asset ei.json
+~~~
+
+1. Save the returned round **head** independently. Supply it as `--checkpoint HASH` on resume. RI checks membership in the supplied history. An unpinned history can be rewritten.
+2. For each attempt, save a UTF-8 JSON record like the one below. Set `parent` to the preceding head and `candidate` to the candidate file's SHA-256. Append the **raw record file SHA-256** to the round's `attempts` array. Include both files with additional `--asset` arguments on every replay.
+
+~~~json
+{"id":"a1","parent":"HEAD","candidate":"SHA256","phase":"primary","cost_ms":650,
+ "exit_code":0,"failure":null,"pairs":[[1,2,1],[2,2,1]]}
+~~~
+
+3. Each row is `[seed, baseline, candidate]`. RI takes the smallest direction-adjusted improvement across the planned seeds. A primary candidate must meet the threshold and strictly improve the incumbent. Only that incumbent can enter **confirm**, once, on fresh seeds. Confirmation ends selection.
+4. Charge failures with a nonzero exit code and empty pairs. Contamination stops immediately. Two failures of the same class (`execution` or `environment`) stop the round. Time and attempt limits include crashes. An overrun cannot win.
+5. Set `review` to an object with `parent`, `decision`, `reason` and `next_step`. RETAIN requires successful confirmation. Both RETAIN and STOP end the study. Only REVISE permits a new plan with fresh seeds and the review head as parent. Pass round files oldest first.
+
+**Scope** · Offline replay checks supplied bytes and arithmetic. The operator must check provenance, actual resource use, independence, statistical power and the scope of changes. The EI file is hash-bound only. Run EI checks separately. Exploratory decisions confer no approval.
+
+## Formal verification
+
+![Engineering reproducibility, mathematical validity and novelty each require separate evidence](docs/assets/ri-emn-axes.svg)
+
+| Role | Entry point and boundary |
+|---|---|
+| Agent | `agent overview QUESTION` reads a single PUBLIC non-holdout snapshot. Use `agent propose-plan` or `agent propose-candidate` for inbox review. |
+| Operator | Freeze the protocol, metric and splits. Control keys, PRIVATE records, approvals and one-shot holdout grants. Only report PROTOCOL_SUPPORTED from adjudicated records. |
+| Reviewer | `discovery replay-package` verifies the exported bundle and recomputes available scores without a database. Check proof scope and prior work separately. |
+
+The agent API assumes trusted local callers. Untrusted shells require OS isolation. The tested provider uses Linux Bubblewrap. Wall-time budgets are soft. See [attestation rules](ri/contracts.py) and [replay checks](ri/report.py).
+
+## Reproduce and audit
+
+~~~sh
+python -m unittest discover -s tests
 python examples/multidim_flow_study.py --work work/v06-multidim
 python examples/noncommuting_flow_study.py --work work/v07-noncommuting
-```
+~~~
 
-## Trust Boundaries & Non-Goals
-
-| Surface | Allowed | Fail-Closed Guarantees |
-|---|---|---|
-| **Operator (32B key + ledger)** | Visibility (`PUBLIC`/`PRIVATE`), frozen splits, 1-shot holdout grants, inbox approvals, `discovery attest/claim/export` | Cannot overwrite settled receipts, reopen consumed holdouts, conflate `E3` with `M2+`, or mark unreviewed prose `PROTOCOL_SUPPORTED`. |
-| **Agent API / MCP (`TRUSTED_LOCAL_API_ONLY`)** | Single-snapshot `PUBLIC` non-holdout reads (`ri_brief`, `ri_feedback`, `ri_overview`) + bounded `agent_inbox` proposals | Zero access to keys, `PRIVATE`/holdout records, or direct DB writes. Untrusted shell agents require an OS sandbox (Linux Bubblewrap via `evaluation/verify_agent_isolation.py`). |
-| **Offline Replay (`replay-package`)** | DB-free raw receipt score recomputation + full `manifest["bundle"]` ↔ `records.json` & `E/M/N` attestation checks (including zero-obs theory packages) | Strict UTF-8 (rejects UTF-8/16/32 BOMs & NULs), no symlink escapes, no untrusted evaluator execution. |
-| **Explicit Non-Goals** | — | Windows untrusted sandboxing, hard GPU/CPU quotas (`SOFT_WALL_TIME_SAMPLE_BOUNDED`), general theorem proving beyond bounded integer polynomials / external kernels, autonomous publication. |
-
-## Formal Invariants & Performance Highlights
-
-- **Invariants `I1`–`I9` enforced by tests & 33/33 killed mutants**: strict JSON bools (`I1`), full bundle canonical binding (`I2`), redaction monotonicity (`I3`), BFS least-fixed-point public filtering (`I4`), `O(N)` opposition partition equivalence (`I5`), finite/unique canonical JSON (`I6`), 3-axis `(E, M, N)` anti-conflation & control-char guards (`I7`), global strict UTF-8 / BOM rejection (`I8`), and zero-observation theory package replay verification (`I9`).
-- **Performance**: `13.7×` faster state derivation (`823.9 ms → 60.2 ms` on 3,400 records), indexed multi-question SQLite reads, batched `Ledger.status()`, single-parse replay manifests, and `3.4×` faster parallel mutation testing.
-- **Minimal Agent Context**: Always-on `AGENTS.md` is enforced at `50 B` (`<= 64 B`, `strict_instruction_inventory: true`), backed by pre-registered blinded A/B/C ablations.
-
-## Validation & Audit Records
-
-[v0.5.5 hardening, invariants & perf](outputs/RI-v0.5.5-hardening-and-invariants.md) · [v0.5.5 blinded text ablation](outputs/RI-v0.5.5-ablation-report.md) · [v0.5.4 hardening](outputs/RI-v0.5.4-hardening-and-invariants.md) · [v0.5.4 ablation](outputs/RI-v0.5.4-ablation-report.md) · [v0.5.3](outputs/RI-v0.5.3-validation.md) · [v0.5.2/v0.7](outputs/RI-v0.5.2-v0.7-validation.md) · [v0.5.1/v0.6](outputs/RI-v0.5.1-v0.6-validation.md)
+[CI matrix](.github/workflows/verify.yml) · [Study counterexamples](tests/test_study.py) · [Discovery checks](tests/test_discovery.py) · [Historical invariants I1–I9](outputs/RI-v0.5.5-hardening-and-invariants.md) · [Blinded ablation](outputs/RI-v0.5.5-ablation-report.md)
