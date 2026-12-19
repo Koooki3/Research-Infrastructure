@@ -10,8 +10,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MUTATIONS = {
-    "study-selection": ("ri/study.py", "effect = min(effects)", "effect = max(effects)",
+    "study-selection": ("ri/study.py", "min(values_)", "max(values_)",
                         "test_study.py", "test_bounded_selection"),
+    "study-controls": ("ri/study.py", "min(minima.values())", 'minima["baseline"]',
+                       "test_study.py", "test_competing_explanations"),
     "study-budget": ("ri/study.py", "if spent > budget:", "if False:",
                      "test_study.py", "test_failures_and_limits"),
     "study-confirmation": ("ri/study.py", "candidate != best", "False",
