@@ -43,6 +43,45 @@ class StudyTests(unittest.TestCase):
         self.runs.append(run)
         return run
 
+    def test_competing_explanations(self):
+        self.plan["controls"] = ["shortcut", "direct"]
+        for pair in self.add()["pairs"]:
+            pair.extend([2, 2])
+        confirm = self.add("confirm")
+        for pair in confirm["pairs"]:
+            pair.extend([2, 2])
+        self.assertEqual(self.check()["decisions"][-1]["decision"], "REVIEW")
+        confirm["pairs"][-1][-1] = 1
+        last = self.check()["decisions"][-1]
+        self.assertEqual(last["decision"], "DISCARD")
+        self.assertEqual(last["below_threshold"], ["direct"])
+        self.assertEqual(last["by_reference"], dict(baseline=1, shortcut=1, direct=0))
+        self.row["review"] = dict(parent=self.check()["head"], decision="RETAIN",
+                                  reason="beats baseline", next_step="submit")
+        self.assertRaises(RIError, self.check)
+
+    def test_control_integrity(self):
+        for invalid in (None, [], "direct", ["baseline"], ["bad name"], [{}], ["x", "x"]):
+            self.plan["controls"] = invalid
+            self.assertRaises(RIError, self.check)
+        self.plan["controls"] = ["direct"]
+        self.plan["metric"]["direction"] = "max"
+        self.add(failure="execution")
+        first = self.add()
+        self.assertRaises(RIError, self.check)
+        for pair in first["pairs"]:
+            pair.append(0)
+        self.assertEqual(self.check()["decisions"][-1]["decision"], "DISCARD")
+        second = self.add()
+        for pair in second["pairs"]:
+            pair[2] = 3
+            pair.append(0)
+        self.assertEqual(self.check()["decisions"][-1]["decision"], "KEEP")
+        for pos in (1, 3):
+            second["pairs"][0][pos] += 1
+            self.assertRaises(RIError, self.check)
+            second["pairs"][0][pos] -= 1
+
     def test_cli(self):
         head = self.check()["head"]
         args = [sys.executable, "-m", "ri", "--db", str(self.path.parent / "unused"),

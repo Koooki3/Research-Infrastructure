@@ -59,7 +59,14 @@ def replay(paths: list[Path], assets: list[Path], checkpoint: str | None) -> dic
         row = from_json(read_artifact(path))
         _fields(row, "plan attempts review")
         plan = row["plan"]
-        _fields(plan, "parent metric min_effect primary confirm budget_ms max_attempts " + ASSETS, STORY)
+        extra = " controls" if isinstance(plan, dict) and "controls" in plan else ""
+        _fields(plan, "parent metric min_effect primary confirm budget_ms max_attempts " + ASSETS + extra, STORY)
+        controls = plan.get("controls", [])
+        if extra and (not isinstance(controls, list) or not controls or any(
+                not isinstance(c, str) or not c.isidentifier() or c in ("baseline", "candidate", "seed")
+                for c in controls) or len(set(controls)) != len(controls)):
+            raise RIError("expected unique named controls")
+        references: dict[int, list[Fraction]] = {}
         if plan["parent"] != head:
             raise RIError("round parent mismatch")
         for name in ASSETS.split():
@@ -112,14 +119,21 @@ def replay(paths: list[Path], assets: list[Path], checkpoint: str | None) -> dic
                 seeds = batches[phase]
                 if failure is not None or not isinstance(pairs, list) or len(pairs) != len(seeds):
                     raise RIError("incomplete paired results")
-                effects = []
+                names = ["baseline", *controls]
+                effects: dict[str, list[Fraction]] = {name: [] for name in names}
                 for seed, pair in zip(seeds, pairs, strict=True):
-                    if (not isinstance(pair, list) or len(pair) != 3
+                    if (not isinstance(pair, list) or len(pair) != 3 + len(controls)
                             or type(pair[0]) is not int or pair[0] != seed):
                         raise RIError("pair must match the planned seed order")
-                    delta = _value(pair[2]) - _value(pair[1])
-                    effects.append(delta if metric.direction == "max" else -delta)
-                effect = min(effects)
+                    values = [_value(pair[1]), *map(_value, pair[3:])]
+                    if controls and references.setdefault(seed, values) != values:
+                        raise RIError("changed reference outcomes for a paired seed")
+                    outcome = _value(pair[2])
+                    for name, reference in zip(names, values, strict=True):
+                        delta = outcome - reference
+                        effects[name].append(delta if metric.direction == "max" else -delta)
+                minima = {name: min(values_) for name, values_ in effects.items()}
+                effect = min(minima.values())
                 decision = "DISCARD"
                 if spent > budget:
                     decision = "OVERRUN"
@@ -134,6 +148,9 @@ def replay(paths: list[Path], assets: list[Path], checkpoint: str | None) -> dic
             if spent >= budget or index >= limit:
                 stop = stop or "budget"
             decisions.append(dict(id=run["id"], decision=decision, effect=None if effect is None else float(effect)))
+            if controls and effect is not None:
+                decisions[-1]["by_reference"] = {k: float(v) for k, v in minima.items()}
+                decisions[-1]["below_threshold"] = [k for k, v in minima.items() if v < threshold]
             head = receipt
             matched |= checkpoint == head
         review = row["review"]

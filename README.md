@@ -43,6 +43,10 @@ python -m ri study round.json --asset code.py --asset data.json --asset score.py
 4. Charge failures with a nonzero exit code and empty pairs. Contamination stops immediately. Two failures of the same class (`execution` or `environment`) stop the round. Time and attempt limits include crashes. An overrun cannot win.
 5. Set `review` to an object with `parent`, `decision`, `reason` and `next_step`. RETAIN requires successful confirmation. Both RETAIN and STOP end the study. Only REVISE permits a new plan with fresh seeds and the review head as parent. Pass round files oldest first.
 
+For competing explanations, add `"controls":["shortcut","direct"]` to the plan **before** recording its head. Use unique identifiers and append outcomes in that order, e.g. `[1,2,1,2,1]`. The candidate ties the direct method here, so a positive threshold fails even though it beats baseline for a minimized metric. Freeze reference outcomes per seed across candidates. Both selection and confirmation use the worst signed improvement over every seed and reference. Inspect `by_reference` and `below_threshold` for the limiting comparisons.
+
+Choose a shortcut that preserves a suspected nuisance signal and a simpler method with the same available information. Record realized budgets, censoring and pairing in the evaluator assets. Use this rule only for a shared metric and common minimum gain. Failure to clear it cannot establish equivalence. A pass alone cannot identify a causal mechanism or verify matched resources.
+
 **Scope** · Offline replay checks supplied bytes and arithmetic. The operator must check provenance, actual resource use, independence, statistical power and the scope of changes. The EI file is hash-bound only. Run EI checks separately. Exploratory decisions confer no approval.
 
 ## Formal verification
