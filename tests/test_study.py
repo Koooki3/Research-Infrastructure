@@ -82,6 +82,28 @@ class StudyTests(unittest.TestCase):
             self.assertRaises(RIError, self.check)
             second["pairs"][0][pos] -= 1
 
+    def test_baseline_is_frozen_without_optional_controls(self):
+        self.add()
+        next_run = self.add()
+        next_run["pairs"][0][2] = 0
+        self.assertEqual(self.check()["decisions"][-1]["decision"], "DISCARD")
+        next_run["pairs"][0][1] = 3
+        self.assertRaisesRegex(RIError, "reference", self.check)
+
+    def test_asset_changes_after_hashing(self):
+        self.check()
+
+        def inputs():
+            yield from self.assets
+            self.assets[0].write_bytes(b"replaced")
+
+        self.assertRaisesRegex(RIError, "changed during replay", replay, [self.path], inputs(), None)
+
+    def test_extreme_pair_cannot_round_up_to_threshold(self):
+        self.plan["min_effect"] = 1e100
+        self.add()["pairs"] = [[1, 10**100, 5e-324], [2, 1e100, 0]]
+        self.assertEqual(self.check()["decisions"][0]["decision"], "DISCARD")
+
     def test_cli(self):
         head = self.check()["head"]
         args = [sys.executable, "-m", "ri", "--db", str(self.path.parent / "unused"),

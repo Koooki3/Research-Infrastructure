@@ -1,6 +1,8 @@
 """Offline, advisory replay of paired exploratory studies. No ledger access."""
 import hashlib
-from fractions import Fraction
+import os
+from collections.abc import Iterable
+from decimal import Context, Decimal
 from pathlib import Path
 from typing import Any
 
@@ -21,11 +23,6 @@ def _fields(row: Any, keys: str, prose: str = "") -> None:
             raise RIError(f"invalid {key}")
 
 
-def _value(value: Any) -> Fraction:
-    number(value)
-    return Fraction(str(value))
-
-
 def _batch(values: Any, seen: set[int]) -> list[int]:
     if not isinstance(values, list) or len(values) < 2:
         raise RIError("need at least two paired seeds")
@@ -37,11 +34,19 @@ def _batch(values: Any, seen: set[int]) -> list[int]:
     return values
 
 
-def replay(paths: list[Path], assets: list[Path], checkpoint: str | None) -> dict[str, Any]:
+def replay(paths: list[Path], assets: Iterable[Path], checkpoint: str | None) -> dict[str, Any]:
+    # Parsed values span at most 101 integral and 324 fractional places.
+    subtract = Context(prec=426, Emin=-999, Emax=999).subtract
+
+    def _value(value: Any) -> Decimal:
+        number(value)
+        return Decimal(value if type(value) is int else str(value))
+
     available = {}
     for path in assets:
         with path.open("rb") as stream:
-            available[hashlib.file_digest(stream, "sha256").hexdigest()] = path
+            before = os.fstat(stream.fileno())
+            available[hashlib.file_digest(stream, "sha256").hexdigest()] = (path, before)
 
     def require_asset(key: Any) -> None:
         if not isinstance(key, str) or key not in available:
@@ -66,7 +71,7 @@ def replay(paths: list[Path], assets: list[Path], checkpoint: str | None) -> dic
                 not isinstance(c, str) or not c.isidentifier() or c in ("baseline", "candidate", "seed")
                 for c in controls) or len(set(controls)) != len(controls)):
             raise RIError("expected unique named controls")
-        references: dict[int, list[Fraction]] = {}
+        references: dict[int, list[Decimal]] = {}
         if plan["parent"] != head:
             raise RIError("round parent mismatch")
         for name in ASSETS.split():
@@ -86,12 +91,12 @@ def replay(paths: list[Path], assets: list[Path], checkpoint: str | None) -> dic
         spent = 0
         failures: set[str] = set()
         best = None
-        score = Fraction(0)
+        score = Decimal(0)
         decisions = []
         stop = None
         for index, receipt in enumerate(attempts, 1):
             require_asset(receipt)
-            raw = read_artifact(available[receipt])
+            raw = read_artifact(available[receipt][0])
             if digest(raw) != receipt:
                 raise RIError("attempt changed during replay")
             run = from_json(raw)
@@ -120,18 +125,18 @@ def replay(paths: list[Path], assets: list[Path], checkpoint: str | None) -> dic
                 if failure is not None or not isinstance(pairs, list) or len(pairs) != len(seeds):
                     raise RIError("incomplete paired results")
                 names = ["baseline", *controls]
-                effects: dict[str, list[Fraction]] = {name: [] for name in names}
+                effects: dict[str, list[Decimal]] = {name: [] for name in names}
                 for seed, pair in zip(seeds, pairs, strict=True):
                     if (not isinstance(pair, list) or len(pair) != 3 + len(controls)
                             or type(pair[0]) is not int or pair[0] != seed):
                         raise RIError("pair must match the planned seed order")
                     values = [_value(pair[1]), *map(_value, pair[3:])]
-                    if controls and references.setdefault(seed, values) != values:
+                    if references.setdefault(seed, values) != values:
                         raise RIError("changed reference outcomes for a paired seed")
                     outcome = _value(pair[2])
                     for name, reference in zip(names, values, strict=True):
-                        delta = outcome - reference
-                        effects[name].append(delta if metric.direction == "max" else -delta)
+                        left, right = (outcome, reference) if metric.direction == "max" else (reference, outcome)
+                        effects[name].append(subtract(left, right))
                 minima = {name: min(values_) for name, values_ in effects.items()}
                 effect = min(minima.values())
                 decision = "DISCARD"
@@ -172,4 +177,9 @@ def replay(paths: list[Path], assets: list[Path], checkpoint: str | None) -> dic
                             metric=metric.as_dict()))
     if not matched or not history:
         raise RIError("checkpoint missing from history")
+    for path, initial in available.values():
+        current = path.stat()
+        if (not os.path.samestat(initial, current) or initial.st_size != current.st_size
+                or initial.st_mtime_ns != current.st_mtime_ns):
+            raise RIError("asset changed during replay")
     return {"scope": "EXPLORATORY_ONLY", "rounds": history}

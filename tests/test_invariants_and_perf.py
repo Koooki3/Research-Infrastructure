@@ -142,6 +142,20 @@ class TestFormalInvariantsAndCounterexamples(unittest.TestCase):
             tamper_and_replay(lambda m: m["bundle"].update(question="WRONG_Q"))
             tamper_and_replay(lambda m: m["bundle"].update(redacted_private_records=99))
             tamper_and_replay(lambda m: m["bundle"].update(redacted_private_records=False))
+            for value in (False, "0", 0.5, -1):
+                with self.subTest(redactions=value):
+                    tamper_and_replay(lambda m: m.update(redacted_private_records=value))
+            tamper_and_replay(lambda m: m.update(schema=2.0))
+            tamper_and_replay(lambda m: m["bundle"]["propositions"][0]["current_state"].update(
+                stale_due_to_new_oppositions=0))
+            tamper_and_replay(lambda m: m["bundle"].update(propositions=[None]))
+            tamper_and_replay(lambda m: m.update(omitted_assets=False))
+
+            records = pkg / "records.json"
+            rows = from_json(records.read_bytes())
+            rows.append(next(r for r in rows if r["kind"] == "observation"))
+            records.write_bytes(canonical(rows).encode())
+            tamper_and_replay(lambda m: m["files"].update({"records.json": digest(records.read_bytes())}))
 
     def test_i3_monotonicity_under_random_redaction(self) -> None:
         """Formal Property I3: Redacting private oppositions/counterexamples/revisions is monotone on status lattice."""

@@ -1,10 +1,10 @@
 # Research Infrastructure
 
-**RI 0.5.5.dev0** · Python 3.11+ · SQLite · No runtime dependencies
+**RI 0.5.5.dev0** · Python 3.11+ · SQLite · Standard library · [Apache-2.0](LICENSE)
 
-Plan a falsifiable study, record failed attempts, and trace a published claim back to its protocol and evidence. Start with a disposable demo or inspect a local study without opening a ledger.
+Trace a research claim from its falsifier to a replayable result. Start with a local demo, or check a study without opening a ledger.
 
-![Explore locally, submit a public proposal, verify as operator, then replay offline](docs/assets/ri-architecture.svg)
+![Local exploration, public proposals, operator approval and offline replay](docs/assets/ri-architecture.svg)
 
 ~~~sh
 python -m ri --db demo.sqlite3 demo
@@ -13,60 +13,67 @@ python -m ri agent --help
 python -m ri discovery --help
 ~~~
 
-## From a question to a result
+## Design a study
 
-| Research decision | Record before proceeding |
+| Question | Record before running |
 |---|---|
-| What would change the conclusion? | Objective, constraints, assumptions, derivation, observable, alternative and falsifier |
+| Which observation would change your mind? | Objective, constraints, assumptions, derivation, alternative and falsifier |
 | What does the method add? | Closest work, baseline, one editable module, contribution and limits |
-| How will it be tested? | Primary metric and unit, useful effect, power rationale, paired seeds, hardware and cost ceiling |
-| What could go wrong? | Risk, mitigation, stopping rule, failed attempts and reason for revision |
+| How much improvement matters? | Metric, unit, minimum gain, power rationale and independent seed batches |
+| When will you stop? | Hardware, cost and attempt limits, risks, mitigations and revision criteria |
 
-### Replay an exploratory study
-
-Use a local directory for unpublished files. Replace the four input paths with your code snapshot, data manifest, evaluator and EI evidence. The [synthetic plan](examples/study.py) illustrates the schema. Edit the assumptions and design before keeping the first checkpoint.
+Keep unpublished inputs local. Supply the code snapshot, data manifest, evaluator and EI evidence. Edit the [synthetic plan](examples/study.py) before saving its first checkpoint.
 
 ~~~sh
 python examples/study.py code.py data.json score.py ei.json > round.json
 python -m ri study round.json --asset code.py --asset data.json --asset score.py --asset ei.json
 ~~~
 
-1. Save the returned round **head** independently. Supply it as `--checkpoint HASH` on resume. RI checks membership in the supplied history. An unpinned history can be rewritten.
-2. For each attempt, save a UTF-8 JSON record like the one below. Set `parent` to the preceding head and `candidate` to the candidate file's SHA-256. Append the **raw record file SHA-256** to the round's `attempts` array. Include both files with additional `--asset` arguments on every replay.
+### Why a better score can still fail
+
+Minimize error with a required gain of 1. Declare `"controls":["direct"]` before the first run. A simpler direct method uses the same information.
+
+| Seed | Baseline | Candidate | Direct | Gain vs baseline | Gain vs direct |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 3 | 1 | 2 | +2 | +1 |
+| 2 | 2 | 1 | 1 | +1 | **0** |
+
+**DISCARD** · The worst gain is 0. Check `below_threshold` and `by_reference` for the limiting comparison. A tie on one seed establishes neither equivalence nor causality.
+
+## Replay a round
+
+1. Keep each returned `head` independently. Resume with `--checkpoint HASH` to require that ancestor. Unpinned history can be rewritten.
+2. Save each attempt as UTF-8 JSON. Replace the placeholders with the preceding head and candidate SHA-256. Append the raw file SHA-256 to `attempts`. Pass both files via additional `--asset` arguments.
 
 ~~~json
 {"id":"a1","parent":"HEAD","candidate":"SHA256","phase":"primary","cost_ms":650,
- "exit_code":0,"failure":null,"pairs":[[1,2,1],[2,2,1]]}
+ "exit_code":0,"failure":null,"pairs":[[1,3,1,2],[2,2,1,1]]}
 ~~~
 
-3. Each row is `[seed, baseline, candidate]`. RI takes the smallest direction-adjusted improvement across the planned seeds. A primary candidate must meet the threshold and strictly improve the incumbent. Only that incumbent can enter **confirm**, once, on fresh seeds. Confirmation ends selection.
-4. Charge failures with a nonzero exit code and empty pairs. Contamination stops immediately. Two failures of the same class (`execution` or `environment`) stop the round. Time and attempt limits include crashes. An overrun cannot win.
-5. Set `review` to an object with `parent`, `decision`, `reason` and `next_step`. RETAIN requires successful confirmation. Both RETAIN and STOP end the study. Only REVISE permits a new plan with fresh seeds and the review head as parent. Pass round files oldest first.
+Rows contain seed, baseline, candidate and any controls in declared order. Freeze all reference values per seed across candidates. Earlier baseline-only plans keep three columns.
 
-For competing explanations, add `"controls":["shortcut","direct"]` to the plan **before** recording its head. Use unique identifiers and append outcomes in that order, e.g. `[1,2,1,2,1]`. The candidate ties the direct method here, so a positive threshold fails even though it beats baseline for a minimized metric. Freeze reference outcomes per seed across candidates. Both selection and confirmation use the worst signed improvement over every seed and reference. Inspect `by_reference` and `below_threshold` for the limiting comparisons.
-
-Choose a shortcut that preserves a suspected nuisance signal and a simpler method with the same available information. Record realized budgets, censoring and pairing in the evaluator assets. Use this rule only for a shared metric and common minimum gain. Failure to clear it cannot establish equivalence. A pass alone cannot identify a causal mechanism or verify matched resources.
-
-**Scope** · Offline replay checks supplied bytes and arithmetic. The operator must check provenance, actual resource use, independence, statistical power and the scope of changes. The EI file is hash-bound only. Run EI checks separately. Exploratory decisions confer no approval.
-
-## Formal verification
-
-![Engineering reproducibility, mathematical validity and novelty each require separate evidence](docs/assets/ri-emn-axes.svg)
-
-| Role | Entry point and boundary |
+| Event | Decision |
 |---|---|
-| Agent | `agent overview QUESTION` reads a single PUBLIC non-holdout snapshot. Use `agent propose-plan` or `agent propose-candidate` for inbox review. |
-| Operator | Freeze the protocol, metric and splits. Control keys, PRIVATE records, approvals and one-shot holdout grants. Only report PROTOCOL_SUPPORTED from adjudicated records. |
-| Reviewer | `discovery replay-package` verifies the exported bundle and recomputes available scores without a database. Check proof scope and prior work separately. |
+| Primary | KEEP only if every signed gain meets the threshold and the worst gain strictly improves the incumbent. |
+| Confirm | Test that incumbent once on fresh seeds. Success allows review. Every confirmation ends selection. |
+| Crash | Log nonzero exit, empty pairs and failure class. Stop on contamination or two failures of the same class (`execution` or `environment`). |
+| Limit | Count all attempts and costs. Overruns cannot win. |
 
-The agent API assumes trusted local callers. Untrusted shells require OS isolation. The tested provider uses Linux Bubblewrap. Wall-time budgets are soft. See [attestation rules](ri/contracts.py) and [replay checks](ri/report.py).
+Close with `review` containing `parent`, `decision`, `reason` and `next_step`. RETAIN requires successful confirmation. RETAIN and STOP end the study. Only REVISE permits another plan. Use fresh seeds, link the review head and pass rounds oldest first.
 
-## Reproduce and audit
+## Verify a claim
+
+![Independent evidence for reproducibility, validity and novelty](docs/assets/ri-emn-axes.svg)
+
+- **Agent** · Read PUBLIC non-holdout data with `agent overview QUESTION`. Submit plans and candidates through the inbox. Untrusted shells require OS isolation. RI tests Linux Bubblewrap.
+- **Operator** · Check provenance, power, pairing, costs and EI separately. Study replay binds supplied bytes and checks arithmetic only. Freeze protocol, metric and splits. Control keys, PRIVATE data, approvals and one-shot holdouts. Reserve PROTOCOL_SUPPORTED for adjudicated records.
+- **Reviewer** · Obtain the manifest digest independently. Without it, replay checks internal consistency only. Theory packages can verify attestations without scores.
 
 ~~~sh
+python -m ri discovery replay-package PACKAGE --expected-manifest-sha256 HASH
 python -m unittest discover -s tests
 python examples/multidim_flow_study.py --work work/v06-multidim
 python examples/noncommuting_flow_study.py --work work/v07-noncommuting
 ~~~
 
-[CI matrix](.github/workflows/verify.yml) · [Study counterexamples](tests/test_study.py) · [Discovery checks](tests/test_discovery.py) · [Historical invariants I1–I9](outputs/RI-v0.5.5-hardening-and-invariants.md) · [Blinded ablation](outputs/RI-v0.5.5-ablation-report.md)
+[CI](.github/workflows/verify.yml) · [Study tests](tests/test_study.py) · [Invariants](tests/test_invariants_and_perf.py) · [Replay](ri/report.py) · [Attestations](ri/contracts.py) · [Historical audit](outputs/RI-v0.5.5-hardening-and-invariants.md) · [Ablation](outputs/RI-v0.5.5-ablation-report.md)

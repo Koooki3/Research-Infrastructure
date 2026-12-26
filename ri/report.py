@@ -1,7 +1,6 @@
 """Export, verify, and replay atomic, audience-checked research packages from an RI ledger."""
 from __future__ import annotations
 
-import json
 import os
 import secrets
 import shutil
@@ -37,14 +36,24 @@ def _git_revision(root: Path | None) -> str | None:
         return None
 
 
-def _assert_no_symlinks(root: Path) -> None:
-    if root.is_symlink():
+def _package_files(root: Path) -> set[str]:
+    if root.is_symlink() or getattr(root.lstat(), "st_reparse_tag", False):
         raise RIError("research package root must not be a symlink")
-    for current, dirs, filenames in os.walk(root, followlinks=False):
-        base = Path(current)
-        for name in (*dirs, *filenames):
-            if (base / name).is_symlink():
-                raise RIError(f"research package must not contain symlinks: {name}")
+    files = set()
+    pending = [root]
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for item in entries:
+                if item.is_symlink() or (os.name == "nt" and getattr(item.stat(follow_symlinks=False), "st_reparse_tag", False)):
+                    raise RIError(f"research package must not contain symlinks: {item.name}")
+                path = Path(item.path)
+                if item.is_dir(follow_symlinks=False):
+                    pending.append(path)
+                elif item.is_file(follow_symlinks=False):
+                    files.add(path.relative_to(root).as_posix())
+                else:
+                    raise RIError("expected regular package files")
+    return files
 
 
 def export_research_package(
@@ -274,7 +283,7 @@ def export_research_package(
         (staging / "report.md").write_bytes(report_bytes)
         files["report.md"] = digest(report_bytes)
         if canonical_mode == "CHECKSUM_VERIFIED_PACKAGE":
-            records_bytes = json.dumps(records, indent=2, sort_keys=True).encode("utf-8")
+            records_bytes = canonical(records).encode()
             (staging / "records.json").write_bytes(records_bytes)
             files["records.json"] = digest(records_bytes)
             if exported_assets:
@@ -319,7 +328,7 @@ def export_research_package(
             },
             "bundle": bundle,
         }
-        manifest_bytes = json.dumps(manifest, indent=2, sort_keys=True).encode("utf-8")
+        manifest_bytes = canonical(manifest).encode()
         (staging / "manifest.json").write_bytes(manifest_bytes)
         try:
             os.rename(staging, destination)
@@ -349,11 +358,11 @@ def export_research_package(
 
 def _verify_package_and_manifest(
     package_dir: Path, *, expected_manifest_sha256: str | None = None
-) -> tuple[dict[str, Any], dict[str, Any], Path]:
-    _assert_no_symlinks(package_dir)
+) -> tuple[dict[str, Any], dict[str, Any], bytes]:
     root = package_dir.resolve(strict=True)
     if not root.is_dir():
         raise RIError("research package path must be a directory")
+    actual_rel = _package_files(package_dir)
     manifest_path = root / "manifest.json"
     if not manifest_path.is_file():
         raise RIError("research package is missing manifest.json")
@@ -362,7 +371,7 @@ def _verify_package_and_manifest(
     if expected_manifest_sha256 is not None and manifest_sha != expected_manifest_sha256:
         raise RIError("research package manifest digest does not match expected trusted digest")
     manifest = from_json(decode_utf8_strict(manifest_bytes, label="manifest.json"))
-    if not isinstance(manifest, dict) or manifest.get("schema") != 2:
+    if not isinstance(manifest, dict) or type(manifest.get("schema")) is not int or manifest["schema"] != 2:
         raise RIError("unsupported research package manifest schema")
     raw_mode = str(manifest.get("package_mode", ""))
     canonical_mode = _DEPRECATED_MODE_ALIASES.get(raw_mode, raw_mode)
@@ -373,9 +382,11 @@ def _verify_package_and_manifest(
         raise RIError("research package manifest is missing file checksums")
     if canonical_mode == "CHECKSUM_VERIFIED_PACKAGE" and "records.json" not in files:
         raise RIError("checksum-verified research package is missing records.json")
-    if digest(canonical(manifest["bundle"]).encode()) != manifest.get("bundle_sha256"):
+    if not isinstance(manifest.get("bundle"), dict) or identity(manifest["bundle"]) != manifest.get("bundle_sha256"):
         raise RIError("research package bundle digest mismatch")
-    checked = 0
+    if actual_rel != {"manifest.json", *files}:
+        raise RIError("unexpected or untracked files in research package")
+    record_bytes = b""
     for rel, expected_sha in files.items():
         if not isinstance(rel, str) or ".." in Path(rel).parts or Path(rel).is_absolute():
             raise RIError("invalid relative file path in research package manifest")
@@ -387,16 +398,14 @@ def _verify_package_and_manifest(
             resolved_target.relative_to(root)
         except ValueError as error:
             raise RIError(f"path escapes research package root: {rel}") from error
-        actual = digest(resolved_target.read_bytes())
+        raw = resolved_target.read_bytes()
+        actual = digest(raw)
         if actual != expected_sha:
             raise RIError(f"tampered research package file: {rel}")
         if rel.startswith("assets/") and actual != Path(rel).name:
             raise RIError(f"asset digest does not match content address: {rel}")
-        checked += 1
-    actual_rel = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
-    expected_rel = {"manifest.json", *files.keys()}
-    if actual_rel != expected_rel:
-        raise RIError("unexpected or untracked files in research package")
+        if rel == "records.json":
+            record_bytes = raw
     verified = {
         "verified": True,
         "package_mode": canonical_mode,
@@ -404,11 +413,11 @@ def _verify_package_and_manifest(
         "integrity_scope": INTEGRITY_SCOPE,
         "trusted_manifest_pinned": expected_manifest_sha256 is not None,
         "audience": manifest["audience"],
-        "files_checked": checked,
+        "files_checked": len(files),
         "manifest_sha256": manifest_sha,
         "bundle_sha256": manifest["bundle_sha256"],
     }
-    return verified, manifest, root
+    return verified, manifest, record_bytes
 
 
 def verify_research_package(package_dir: Path, *, expected_manifest_sha256: str | None = None) -> dict[str, Any]:
@@ -430,10 +439,12 @@ def replay_research_package(package_dir: Path, *, expected_manifest_sha256: str 
     SCORE_REPLAY_VERIFIED only when every exported observation and bound assessment passes full
     raw-stream recomputation with zero omitted assets.
     """
-    verified, manifest, root = _verify_package_and_manifest(
+    verified, manifest, record_bytes = _verify_package_and_manifest(
         package_dir, expected_manifest_sha256=expected_manifest_sha256,
     )
-    omitted = manifest.get("omitted_assets") or []
+    omitted = manifest.get("omitted_assets", [])
+    if not isinstance(omitted, list):
+        raise RIError("invalid omitted assets")
     if verified["package_mode"] != "CHECKSUM_VERIFIED_PACKAGE":
         return {
             **verified,
@@ -450,19 +461,22 @@ def replay_research_package(package_dir: Path, *, expected_manifest_sha256: str 
             "omitted_assets": omitted,
         }
     question_id = str(manifest["question_id"])
-    records = from_json(decode_utf8_strict((root / "records.json").read_bytes(), label="records.json"))
+    records = from_json(decode_utf8_strict(record_bytes, label="records.json"))
     if not isinstance(records, list):
         raise RIError("records.json must be a list of discovery records")
-    by_id: dict[str, dict[str, Any]] = {}
     for rec in records:
         if not isinstance(rec, dict) or not isinstance(rec.get("id"), str) or not isinstance(rec.get("kind"), str):
             raise RIError("malformed record in records.json")
         payload = {k: v for k, v in rec.items() if k not in {"id", "kind"}}
         if identity(["discovery-v1", question_id, rec["kind"], payload]) != rec["id"]:
             raise RIError(f"discovery record identity mismatch in records.json: {rec['id']}")
-        by_id[rec["id"]] = rec
+    by_id, oppositions = Discovery._index_verified_oppositions(records)
+    if len(by_id) != len(records):
+        raise RIError("duplicate discovery record")
 
-    frozen_protocols = manifest.get("frozen_protocols") or {}
+    frozen_protocols = manifest.get("frozen_protocols", {})
+    if not isinstance(frozen_protocols, dict):
+        raise RIError("invalid frozen protocols")
     parsed_protocols: dict[str, tuple[Protocol, dict[str, Any]]] = {}
     for pid, pdoc in frozen_protocols.items():
         if not isinstance(pdoc, dict) or not {"protocol", "evaluator", "dataset", "contract"}.issubset(pdoc):
@@ -474,17 +488,21 @@ def replay_research_package(package_dir: Path, *, expected_manifest_sha256: str 
             raise RIError(f"frozen protocol digest mismatch: {pid}")
         parsed_protocols[pid] = (spec, pdoc)
 
-    assets_dir = root / "assets"
+    files = manifest["files"]
     replayed_obs = 0
     for rec in records:
         if rec["kind"] != "observation" or rec.get("qualification") != "RECEIPT_VERIFIED":
             continue
         locator = rec.get("locator")
-        if not isinstance(locator, str) or not (assets_dir / locator).is_file():
+        if not isinstance(locator, str) or files.get(f"assets/{locator}") != locator:
             raise RIError("missing execution receipt asset required for score replay")
-        envelope = from_json((assets_dir / locator).read_bytes())
+        raw = (package_dir / "assets" / locator).read_bytes()
+        if digest(raw) != locator:
+            raise RIError("receipt changed during replay")
+        envelope = from_json(raw)
         if (not isinstance(envelope, dict) or set(envelope) != {"payload", "tag", "version"}
-                or envelope["version"] != 1 or not isinstance(envelope["payload"], str)):
+                or type(envelope["version"]) is not int or envelope["version"] != 1
+                or not isinstance(envelope["payload"], str)):
             raise RIError("invalid execution receipt envelope in research package")
         receipt = from_json(envelope["payload"])
         if receipt["trial"] != rec["trial"] or receipt["run"] != rec["run"]:
@@ -493,7 +511,7 @@ def replay_research_package(package_dir: Path, *, expected_manifest_sha256: str 
             raise RIError("receipt input hashes disagree with recorded observation")
         for field in ("evaluator", "dataset", "baseline", "candidate"):
             asset_sha = receipt["inputs"][field]
-            if not (assets_dir / asset_sha).is_file():
+            if not isinstance(asset_sha, str) or files.get(f"assets/{asset_sha}") != asset_sha:
                 raise RIError(f"missing frozen input asset {field}: {asset_sha}")
         proto_id = receipt["inputs"]["protocol"]
         if proto_id not in parsed_protocols:
@@ -554,12 +572,18 @@ def replay_research_package(package_dir: Path, *, expected_manifest_sha256: str 
     # - Always verify bidirectional ID completeness against visible records.json and valid status enums.
     # - When unredacted, require exact match on derived states & opposition sets.
     # - When redacted, verify visible-subset monotonic consistency (authoritative ledger may only be more contested/superseded).
-    redacted_count = int(manifest.get("redacted_private_records") or 0)
-    derived_props = Discovery._proposition_states_from_records(records)
-    derived_claims = Discovery._claim_states_from_records(records, prop_states=derived_props)
+    redacted_count = manifest.get("redacted_private_records")
+    if type(redacted_count) is not int or redacted_count < 0:
+        raise RIError("invalid redacted record count")
+    derived_props = Discovery._proposition_states_from_records(records, by_id=by_id, opps_by_hyp=oppositions)
+    derived_claims = Discovery._claim_states_from_records(
+        records, prop_states=derived_props, by_id=by_id, opps_by_hyp=oppositions)
     bundle = manifest["bundle"]
-    if not isinstance(bundle, dict):
-        raise RIError("manifest bundle must be a mapping")
+    for key in ("propositions", "active_claims", "contested_claims", "superseded_claims"):
+        rows = bundle.get(key, [])
+        if not isinstance(rows, list) or any(
+                not isinstance(r, dict) or not isinstance(r.get("id"), str) for r in rows):
+            raise RIError(f"invalid bundle {key}")
     if bundle.get("question") != manifest.get("question_id"):
         raise RIError("manifest bundle question disagrees with manifest question_id")
     b_redacted = bundle.get("redacted_private_records", 0)
@@ -597,6 +621,8 @@ def replay_research_package(package_dir: Path, *, expected_manifest_sha256: str 
         if canonical(prop_raw) != canonical(by_id[pid]):
             raise RIError(f"manifest bundle proposition fields disagree with records.json: {pid}")
         cur_st = prop.get("current_state", {})
+        if not isinstance(cur_st, dict) or type(cur_st.get("stale_due_to_new_oppositions")) is not bool:
+            raise RIError(f"invalid proposition state: {pid}")
         b_ev = cur_st.get("current_evidence_status")
         if b_ev not in valid_prop_statuses:
             raise RIError(f"manifest bundle proposition has invalid evidence status: {pid}")
@@ -604,7 +630,7 @@ def replay_research_package(package_dir: Path, *, expected_manifest_sha256: str 
         if redacted_count == 0:
             if (b_ev != d_st["current_evidence_status"]
                     or sorted(cur_st.get("new_oppositions_since_creation", [])) != sorted(d_st["new_oppositions_since_creation"])
-                    or bool(cur_st.get("stale_due_to_new_oppositions", False)) != bool(d_st["stale_due_to_new_oppositions"])):
+                    or cur_st["stale_due_to_new_oppositions"] != d_st["stale_due_to_new_oppositions"]):
                 raise RIError(f"manifest bundle proposition state disagrees with records.json: {pid}")
         elif d_st["current_evidence_status"] == "CONTESTED" and b_ev != "CONTESTED":
             raise RIError(f"manifest bundle proposition understates visible contestation: {pid}")
@@ -670,26 +696,23 @@ def replay_research_package(package_dir: Path, *, expected_manifest_sha256: str 
                     and lc["proposition_evidence_uncontested"]):
                 raise RIError(f"manifest bundle claim overstates visible proposition_evidence_uncontested: {cid}")
 
-    is_redacted = redacted_count > 0
+    coverage = "partial" if redacted_count else "verified"
+    verified.update(
+        records_verified=len(records), observations_replayed=replayed_obs,
+        assessments_reverified=reverified_assessments, attestations_verified=len(bundle.get("attestations", [])),
+        verification_coverage={
+            "score_replay": "verified" if replayed_obs else "not_checked",
+            "bound_assessments": "verified" if reverified_assessments else "not_checked",
+            "proposition_qualifications": coverage, "state_projection": coverage, "redacted_or_omitted": coverage,
+            "evaluator_execution": "not_checked", "hmac_root": "not_checked",
+        },
+    )
     if replayed_obs == 0:
         return {
             **verified,
             "replay_available": False,
             "capability": "CHECKSUM_VERIFIED_PACKAGE_NO_OBSERVATIONS",
             "reason": "package contains zero RECEIPT_VERIFIED observations to replay",
-            "records_verified": len(records),
-            "observations_replayed": 0,
-            "assessments_reverified": 0,
-            "attestations_verified": len(bundle.get("attestations", [])),
-            "verification_coverage": {
-                "score_replay": "not_checked",
-                "bound_assessments": "not_checked",
-                "proposition_qualifications": "partial" if is_redacted else "verified",
-                "state_projection": "partial" if is_redacted else "verified",
-                "redacted_or_omitted": "partial" if is_redacted else "verified",
-                "evaluator_execution": "not_checked",
-                "hmac_root": "not_checked",
-            },
         }
 
     return {
@@ -698,18 +721,4 @@ def replay_research_package(package_dir: Path, *, expected_manifest_sha256: str 
         "capability": "SCORE_REPLAY_VERIFIED",
         "hmac_verified": False,
         "trust_root": "OPERATOR_KEY_NOT_EXPORTED_INTERNAL_CONSISTENCY_AND_RAW_SCORE_REPLAY_ONLY",
-        "records_verified": len(records),
-        "observations_replayed": replayed_obs,
-        "assessments_reverified": reverified_assessments,
-        "attestations_verified": len(bundle.get("attestations", [])),
-        "verification_coverage": {
-            "score_replay": "verified",
-            "bound_assessments": "verified" if reverified_assessments > 0 else "not_checked",
-            "proposition_qualifications": "partial" if is_redacted else "verified",
-            "state_projection": "partial" if is_redacted else "verified",
-            "redacted_or_omitted": "partial" if is_redacted else "verified",
-            "evaluator_execution": "not_checked",
-            "hmac_root": "not_checked",
-        },
     }
-
