@@ -1,5 +1,6 @@
 import itertools
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -95,7 +96,10 @@ class StudyTests(unittest.TestCase):
 
         def inputs():
             yield from self.assets
-            self.assets[0].write_bytes(b"replaced")
+            path = self.assets[0]
+            before = path.stat()
+            path.write_bytes(b"X")
+            os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
 
         self.assertRaisesRegex(RIError, "changed during replay", replay, [self.path], inputs(), None)
 

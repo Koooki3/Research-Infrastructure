@@ -1,6 +1,5 @@
 """Offline, advisory replay of paired exploratory studies. No ledger access."""
 import hashlib
-import os
 from collections.abc import Iterable
 from decimal import Context, Decimal
 from pathlib import Path
@@ -42,11 +41,12 @@ def replay(paths: list[Path], assets: Iterable[Path], checkpoint: str | None) ->
         number(value)
         return Decimal(value if type(value) is int else str(value))
 
-    available = {}
-    for path in assets:
+    def fingerprint(path: Path) -> str:
         with path.open("rb") as stream:
-            before = os.fstat(stream.fileno())
-            available[hashlib.file_digest(stream, "sha256").hexdigest()] = (path, before)
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+
+    snapshots = [(fingerprint(path), path) for path in assets]
+    available = dict(snapshots)
 
     def require_asset(key: Any) -> None:
         if not isinstance(key, str) or key not in available:
@@ -96,7 +96,7 @@ def replay(paths: list[Path], assets: Iterable[Path], checkpoint: str | None) ->
         stop = None
         for index, receipt in enumerate(attempts, 1):
             require_asset(receipt)
-            raw = read_artifact(available[receipt][0])
+            raw = read_artifact(available[receipt])
             if digest(raw) != receipt:
                 raise RIError("attempt changed during replay")
             run = from_json(raw)
@@ -177,9 +177,6 @@ def replay(paths: list[Path], assets: Iterable[Path], checkpoint: str | None) ->
                             metric=metric.as_dict()))
     if not matched or not history:
         raise RIError("checkpoint missing from history")
-    for path, initial in available.values():
-        current = path.stat()
-        if (not os.path.samestat(initial, current) or initial.st_size != current.st_size
-                or initial.st_mtime_ns != current.st_mtime_ns):
-            raise RIError("asset changed during replay")
+    if any(fingerprint(path) != initial for initial, path in snapshots):
+        raise RIError("asset changed during replay")
     return {"scope": "EXPLORATORY_ONLY", "rounds": history}

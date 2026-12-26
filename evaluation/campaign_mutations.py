@@ -107,6 +107,13 @@ MUTATIONS = {
         "test_study.py",
         "test_extreme_pair_cannot_round_up_to_threshold",
     ),
+    "study-asset-drift": (
+        "ri/study.py",
+        "fingerprint(path) != initial",
+        "False",
+        "test_study.py",
+        "test_asset_changes_after_hashing",
+    ),
     "study-controls": (
         "ri/study.py",
         "min(minima.values())",
