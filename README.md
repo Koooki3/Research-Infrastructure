@@ -61,6 +61,15 @@ Rows contain seed, baseline, candidate and any controls in declared order. Freez
 
 Close with `review` containing `parent`, `decision`, `reason` and `next_step`. RETAIN requires successful confirmation. RETAIN and STOP end the study. Only REVISE permits another plan. Use fresh seeds, link the review head and pass rounds oldest first.
 
+## Check research projects
+
+Run `python evaluation/audit_projects.py PROJECT [PROJECT ...]` from this checkout.
+Each JSON line reports one project. Any finding exits nonzero. The check reads
+the owning Git repository’s instruction inventory and combined byte budget,
+checks protocol entry points and effective ignore rules, and flags Python
+`assert` statements in `src/` that disappear under `-O`. Review protocol contents
+and scientific evidence separately.
+
 ## Verify a claim
 
 ![Independent evidence for reproducibility, validity and novelty](docs/assets/ri-emn-axes.svg)
