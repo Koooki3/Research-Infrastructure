@@ -221,12 +221,10 @@ class CampaignTests(unittest.TestCase):
     def acquire(self, trial):
         return self.campaigns.acquire(trial, "fixture", self.execution, self.key)
 
-    def receipt(self, lease, source=None, *, alter=False):
+    def receipt(self, lease, source=None):
         inputs = self.campaigns.inputs(lease.trial)
         if source is None:
             source = from_json(measure_campaign(inputs.protocol, inputs.artifacts, self.folder / "scratch"))
-        if alter:
-            source["scores"][0][2] += 1
         return ExecutionReceipt(inputs.campaign, lease.trial, lease.run, lease.generation, inputs.hashes,
                                 self.execution, 50, source).seal(self.key)
 
@@ -235,10 +233,14 @@ class CampaignTests(unittest.TestCase):
         lease = self.acquire(trial)
         with self.assertRaisesRegex(RIError, "receipt envelope"):
             self.campaigns.settle(lease, b'{"outcome":"ok","scores":[[1,0,100],[2,0,100]]}', self.key)
-        with self.assertRaisesRegex(RIError, "raw arms"):
-            self.campaigns.settle(lease, self.receipt(lease, alter=True), self.key)
         receipt = self.receipt(lease)
         forged = from_json(receipt)
+        altered = from_json(forged["payload"])["observation"]
+        self.assertEqual(altered["outcome"], "ok")
+        self.assertEqual(altered["scores"][0], [1, 1, 5])
+        altered["scores"][0][2] += 1
+        with self.assertRaisesRegex(RIError, "raw arms"):
+            self.campaigns.settle(lease, self.receipt(lease, altered), self.key)
         forged["payload"] = forged["payload"].replace('"elapsed_ms":50', '"elapsed_ms":51')
         with self.assertRaisesRegex(RIError, "authentication failed"):
             self.campaigns.settle(lease, canonical(forged).encode(), self.key)

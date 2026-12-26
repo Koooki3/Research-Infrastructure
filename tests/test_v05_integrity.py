@@ -56,6 +56,7 @@ class V05IntegrityTests(unittest.TestCase):
         res = execute(self.campaigns, trial, "v05-op", self.key, digest(self.evaluator))
         obs = self.discovery.observe_run(self.question, trial, res["run"], self.key, label)
         obs_rec = next(r for r in self.discovery.records(self.question) if r["id"] == obs)
+        self.assertIsNotNone(obs_rec["signed_effect"], obs_rec["disposition"])
         verdict = "SUPPORTS" if obs_rec["signed_effect"]["min"] >= val.support_at_least else (
             "OPPOSES" if obs_rec["signed_effect"]["max"] <= val.oppose_at_most else "INCONCLUSIVE")
         ass = self.discovery.assess(self.question, plan, verdict, label, [obs])
