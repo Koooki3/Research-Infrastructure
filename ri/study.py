@@ -6,20 +6,12 @@ from pathlib import Path
 from typing import Any
 
 from .contracts import MetricContract, RIError, digest, from_json, identity, integer, number, read_artifact
+from .design import check_controls, design, fields as _fields
 
 STORY = ("objective constraint assumptions derivation observable hypothesis alternative "
          "falsifier method baseline closest_work contribution limits risk mitigation "
          "power stop_rule module hardware revision")
 ASSETS = "code data evaluator ei"
-
-
-def _fields(row: Any, keys: str, prose: str = "") -> None:
-    if not isinstance(row, dict) or set(row) != set((keys + " " + prose).split()):
-        raise RIError(f"expected fields {keys} {prose}")
-    for key in prose.split():
-        value = row[key]
-        if not isinstance(value, str) or not value.strip() or not value.isprintable():
-            raise RIError(f"invalid {key}")
 
 
 def _batch(values: Any, seen: set[int]) -> list[int]:
@@ -64,13 +56,19 @@ def replay(paths: list[Path], assets: Iterable[Path], checkpoint: str | None) ->
         row = from_json(read_artifact(path))
         _fields(row, "plan attempts review")
         plan = row["plan"]
-        extra = " controls" if isinstance(plan, dict) and "controls" in plan else ""
+        extra = "".join(" " + k for k in ("controls", "design") if isinstance(plan, dict) and k in plan)
         _fields(plan, "parent metric min_effect primary confirm budget_ms max_attempts " + ASSETS + extra, STORY)
         controls = plan.get("controls", [])
-        if extra and (not isinstance(controls, list) or not controls or any(
-                not isinstance(c, str) or not c.isidentifier() or c in ("baseline", "candidate", "seed")
-                for c in controls) or len(set(controls)) != len(controls)):
-            raise RIError("expected unique named controls")
+        if "controls" in plan:
+            check_controls(controls)
+        if "design" in plan:
+            key = plan["design"]
+            require_asset(key)
+            diagnostic = design(available[key])
+            if diagnostic["design_sha256"] != key or not diagnostic["probe"]:
+                raise RIError("changed or unresolved design")
+            if not set(diagnostic["controls"]).issubset(controls):
+                raise RIError("missing design controls")
         references: dict[int, list[Decimal]] = {}
         if plan["parent"] != head:
             raise RIError("round parent mismatch")

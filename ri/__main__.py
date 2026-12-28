@@ -20,6 +20,8 @@ def parser() -> argparse.ArgumentParser:
     root.add_argument("--db", type=Path, default=Path(".ri/ledger.sqlite3"))
     root.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = root.add_subparsers(dest="command", required=True)
+    design = sub.add_parser("design", help="compare rival explanations and select a diagnostic probe")
+    design.add_argument("spec", type=Path)
     study = sub.add_parser("study", help="check local exploratory rounds without a ledger")
     study.add_argument("rounds", type=Path, nargs="+")
     study.add_argument("--asset", type=Path, action="append", required=True)
@@ -292,6 +294,10 @@ def parser() -> argparse.ArgumentParser:
 
 
 def dispatch(args: argparse.Namespace) -> object:
+    if args.command == "design":
+        from .design import design
+
+        return design(args.spec)
     if args.command == "study":
         from .study import replay
 

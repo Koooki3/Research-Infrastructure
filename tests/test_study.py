@@ -61,6 +61,24 @@ class StudyTests(unittest.TestCase):
                                   reason="beats baseline", next_step="submit")
         self.assertRaises(RIError, self.check)
 
+    def test_design_handoff(self):
+        path = self.assets[-1]
+        raw = (Path(__file__).resolve().parents[1] / "examples" / "design.json").read_bytes()
+        self.plan["design"] = digest(raw)
+        self.plan["controls"] = ["direct", "extra"]
+        self.assertRaises(RIError, self.check)
+        path.write_bytes(raw)
+        head = self.check()["head"]
+        self.plan["controls"] = ["extra"]
+        self.assertRaises(RIError, self.check)
+        self.plan["controls"] = ["direct", "extra"]
+        spec = json.loads(raw)
+        spec["probes"] = {"repeat": spec["probes"]["repeat"]}
+        path.write_bytes(json.dumps(spec).encode())
+        self.assertRaises(RIError, self.check, head)
+        self.plan["design"] = digest(path.read_bytes())
+        self.assertRaises(RIError, self.check)
+
     def test_control_integrity(self):
         for invalid in (None, [], "direct", ["baseline"], ["bad name"], [{}], ["x", "x"]):
             self.plan["controls"] = invalid

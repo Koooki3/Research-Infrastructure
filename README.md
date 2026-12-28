@@ -13,6 +13,17 @@ python -m ri agent --help
 python -m ri discovery --help
 ~~~
 
+## Choose a question and a diagnostic
+
+Use the [discovery workflow](docs/discovery.md) to derive a minimal algorithm or theorem, test competing explanations and stop on equivalence. Compare predicted decisions before collecting outcomes.
+
+~~~sh
+python -m ri design examples/design.json
+python examples/paired_shift.py
+~~~
+
+The offline recommendation is advisory. To preserve required competitors in a study, set the plan's optional `design` to the reported `design_sha256`, include its controls and supply the design file as an additional `--asset`.
+
 ## Design a study
 
 | Question | Record before running |

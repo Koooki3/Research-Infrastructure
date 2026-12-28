@@ -1,0 +1,75 @@
+{
+  "question": "Why does fitting y+s move a calibrated predictor r even when the requested shift s is zero?",
+  "observation": "Synthetic fixture: r=3, y=1, s=1. Absolute refit gives 2, below the starting value.",
+  "stakes": "If the reference is already deployed, changing its output under a null request breaks calibration.",
+  "closest_work": "Direct addition r+s is available here and is the simplest baseline.",
+  "difference": "A residual objective could learn from paired targets when only noisy differences are available. No novelty claimed.",
+  "invariant": "At s=0 preserve r. At nonzero s require signed progress and unit gain.",
+  "construction": "Subtract paired targets (y+s)-y. Fit the displacement with a positive quadratic instead of a signed linear loss.",
+  "falsifier": "If direct addition matches, drop the algorithm advantage claim.",
+  "controls": [
+    "direct"
+  ],
+  "budget_ms": 10,
+  "hypotheses": {
+    "refit": {
+      "mechanism": "Absolute target erases the offset r-y.",
+      "action": "center"
+    },
+    "sign": {
+      "mechanism": "The shift is reversed.",
+      "action": "repair_sign"
+    },
+    "frozen": {
+      "mechanism": "The update is disabled.",
+      "action": "repair_update"
+    }
+  },
+  "probes": {
+    "null_only": {
+      "test": "At s=0 record change from r.",
+      "cost_ms": 1,
+      "predictions": {
+        "refit": [
+          "drift"
+        ],
+        "sign": [
+          "still"
+        ],
+        "frozen": [
+          "still"
+        ]
+      }
+    },
+    "paired": {
+      "test": "Compare outputs for s=0 and s=1. Record null drift first, otherwise negative or zero difference.",
+      "cost_ms": 3,
+      "predictions": {
+        "refit": [
+          "drift"
+        ],
+        "sign": [
+          "negative"
+        ],
+        "frozen": [
+          "zero"
+        ]
+      }
+    },
+    "repeat": {
+      "test": "Run again at s=1. Record whether the output exceeds r.",
+      "cost_ms": 1,
+      "predictions": {
+        "refit": [
+          "no"
+        ],
+        "sign": [
+          "no"
+        ],
+        "frozen": [
+          "no"
+        ]
+      }
+    }
+  }
+}
