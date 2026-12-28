@@ -7,6 +7,7 @@ from typing import Any
 
 from .contracts import MetricContract, RIError, digest, from_json, identity, integer, number, read_artifact
 from .design import check_controls, design, fields as _fields
+from .judgment import judgment
 
 STORY = ("objective constraint assumptions derivation observable hypothesis alternative "
          "falsifier method baseline closest_work contribution limits risk mitigation "
@@ -56,7 +57,7 @@ def replay(paths: list[Path], assets: Iterable[Path], checkpoint: str | None) ->
         row = from_json(read_artifact(path))
         _fields(row, "plan attempts review")
         plan = row["plan"]
-        extra = "".join(" " + k for k in ("controls", "design") if isinstance(plan, dict) and k in plan)
+        extra = "".join(" " + k for k in ("controls", "design", "judgment") if isinstance(plan, dict) and k in plan)
         _fields(plan, "parent metric min_effect primary confirm budget_ms max_attempts " + ASSETS + extra, STORY)
         controls = plan.get("controls", [])
         if "controls" in plan:
@@ -69,6 +70,14 @@ def replay(paths: list[Path], assets: Iterable[Path], checkpoint: str | None) ->
                 raise RIError("changed or unresolved design")
             if not set(diagnostic["controls"]).issubset(controls):
                 raise RIError("missing design controls")
+        reviewed = None
+        if "judgment" in plan:
+            if "design" not in plan:
+                raise RIError("judgment requires design")
+            require_asset(plan["judgment"])
+            reviewed = judgment(available[plan["judgment"]], available[plan["design"]])
+            if reviewed["judgment_sha256"] != plan["judgment"] or reviewed["design_sha256"] != plan["design"]:
+                raise RIError("changed judgment or design")
         references: dict[int, list[Decimal]] = {}
         if plan["parent"] != head:
             raise RIError("round parent mismatch")
@@ -173,6 +182,9 @@ def replay(paths: list[Path], assets: Iterable[Path], checkpoint: str | None) ->
         history.append(dict(head=head, spent_ms=spent, remaining_ms=max(0, budget - spent),
                             stop=stop, closed=closed, primary_candidate=best, review=review, decisions=decisions,
                             metric=metric.as_dict()))
+        if reviewed is not None:
+            history[-1]["judgment"] = dict(judgment_sha256=reviewed["judgment_sha256"],
+                                           recommendation=reviewed["recommendation"])
     if not matched or not history:
         raise RIError("checkpoint missing from history")
     if any(fingerprint(path) != initial for initial, path in snapshots):

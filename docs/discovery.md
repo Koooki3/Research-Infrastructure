@@ -30,6 +30,10 @@ With the fixture, repeating leaves three actions, the null test leaves at most t
 
 Retain the original bytes, output, version and time in the project's evidence system. Run the chosen test separately. Look up the observation in its branches. An unlisted outcome invalidates the model set or measurement protocol. Preserve it, audit the measurement, and propose a new design. With multiple actions left, update the remaining budget and retain unresolved rivals in the next design. A single action does not identify a unique cause. Never relabel an observation after seeing it.
 
+For a sequence of attempts, use the [exploratory history review](judgment.md)
+to retain discarded runs, compare declared conditions and distinguish selection
+from a declared fresh confirmation.
+
 ## Derive a result and try to destroy it
 
 In the [exact example](../examples/paired_shift.py), refitting to y+s at s=0 changes reference r by y-r. Freezing passes the null test but fails the unit response. Subtract paired targets to get d=(y+s)-y. A linear reward d(u-r) is unbounded above for nonzero d on the real line. Maximize d(u-r)-(u-r)^2/2 instead. Completing the square gives the unique optimum u=r+d. This preserves the reference at zero and has unit response. Direct addition gives the identical rule, so discard the claim of algorithmic advantage. A different observation model would require a new argument. Enumerating 125 cases tests implementation only.

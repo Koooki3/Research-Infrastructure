@@ -22,6 +22,9 @@ def parser() -> argparse.ArgumentParser:
     sub = root.add_subparsers(dest="command", required=True)
     design = sub.add_parser("design", help="compare rival explanations and select a diagnostic probe")
     design.add_argument("spec", type=Path)
+    judgment = sub.add_parser("judgment", help="review exploratory outcomes against a diagnostic design")
+    judgment.add_argument("history", type=Path)
+    judgment.add_argument("--design", type=Path, required=True)
     study = sub.add_parser("study", help="check local exploratory rounds without a ledger")
     study.add_argument("rounds", type=Path, nargs="+")
     study.add_argument("--asset", type=Path, action="append", required=True)
@@ -298,6 +301,10 @@ def dispatch(args: argparse.Namespace) -> object:
         from .design import design
 
         return design(args.spec)
+    if args.command == "judgment":
+        from .judgment import judgment
+
+        return judgment(args.history, args.design)
     if args.command == "study":
         from .study import replay
 
