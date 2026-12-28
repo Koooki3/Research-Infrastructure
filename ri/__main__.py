@@ -25,6 +25,8 @@ def parser() -> argparse.ArgumentParser:
     judgment = sub.add_parser("judgment", help="review exploratory outcomes against a diagnostic design")
     judgment.add_argument("history", type=Path)
     judgment.add_argument("--design", type=Path, required=True)
+    review_map = sub.add_parser("review-map", help="replay a source-bound claim review map")
+    review_map.add_argument("manifest", type=Path)
     study = sub.add_parser("study", help="check local exploratory rounds without a ledger")
     study.add_argument("rounds", type=Path, nargs="+")
     study.add_argument("--asset", type=Path, action="append", required=True)
@@ -301,6 +303,10 @@ def dispatch(args: argparse.Namespace) -> object:
         from .design import design
 
         return design(args.spec)
+    if args.command == "review-map":
+        from .review_map import review_map
+
+        return review_map(args.manifest)
     if args.command == "judgment":
         from .judgment import judgment
 
@@ -566,7 +572,10 @@ def main() -> int:
 
             agent_api.serve_mcp(args.db)
             return 0
-        print(json.dumps(dispatch(args), ensure_ascii=True, sort_keys=True))
+        result = dispatch(args)
+        print(json.dumps(result, ensure_ascii=True, sort_keys=True))
+        if args.command == "review-map" and isinstance(result, dict) and result["status"] == "ISSUES":
+            return 1
     except (ValueError, OSError, sqlite3.Error, RecursionError) as error:
         print(f"ri: {error}", file=sys.stderr)
         return 2

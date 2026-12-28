@@ -24,6 +24,7 @@ python examples/paired_shift.py
 
 The offline recommendation is advisory. To preserve required competitors in a study, set the plan's optional `design` to the reported `design_sha256`, include its controls and supply the design file as an additional `--asset`.
 Use the [exploratory history review](docs/judgment.md) to inspect discarded attempts, overlapping or unpredicted outcomes, and the cost of the next decision.
+Use the [claim review map](docs/review-map.md) to replay source-bound first-round reviews and author dispositions.
 
 ## Design a study
 
